@@ -4068,10 +4068,16 @@ class ReportGenerator:
 
                 tfoot_html = ""
                 if is_last_chunk and show_prices and items:
+                    tot_sz_pt = float(font_sz.replace("pt", ""))
+                    total_amt_html = self._make_excel_bidi_line_table(
+                        [(f"{lot['total_amount']:,.2f}", "padding:0 4px;", "ltr"), ("دج", "padding:0 4px;", "rtl")],
+                        font_size_pt=tot_sz_pt,
+                        margin_css="0 auto",
+                    )
                     tfoot_html = f"""
                     <tfoot>
                         <tr style="background:#FFFFFF; font-weight:bold;">
-                            <td align="center" style="border:1px solid #000000; text-align:center; font-weight:bold; padding:3px; white-space:nowrap; {td_font_css}">{lot['total_amount']:,.2f} دج</td>
+                            <td align="center" style="border:1px solid #000000; text-align:center; font-weight:bold; padding:3px; white-space:nowrap; {td_font_css}">{total_amt_html}</td>
                             <td style="border:1px solid #000000; text-align:center; {td_font_css}">-</td>
                             <td align="center" style="border:1px solid #000000; text-align:center; font-weight:bold; padding:3px; {td_font_css}">{self._fmt_excel_qty(lot['total_qty'])}</td>
                             <td colspan="3" align="center" style="border:1px solid #000000; text-align:center; font-weight:bold; padding:3px; {td_font_css}">المجمـــــــــــوع</td>
@@ -4336,7 +4342,7 @@ class ReportGenerator:
                 c_tq.alignment = Alignment(horizontal="center", vertical="center")
                 ws.cell(row_idx, 7, "-").alignment = Alignment(horizontal="center", vertical="center")
                 c_ta = ws.cell(row_idx, 8, lot["total_amount"])
-                c_ta.number_format = "#,##0.00"
+                c_ta.number_format = '#,##0.00" دج"'
                 c_ta.alignment = Alignment(horizontal="center", vertical="center")
                 for c in range(1, last_col_idx + 1):
                     cell = ws.cell(row_idx, c)

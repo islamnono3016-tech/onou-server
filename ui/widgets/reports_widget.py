@@ -1351,6 +1351,7 @@ class ReportsWidget(QWidget):
         self.chk_ent_hide_zero.toggled.connect(self.generate_entries_by_lot_preview)
 
         self.chk_ent_show_prices = QCheckBox("إظهار السعر والمبلغ")
+        self.chk_ent_show_prices.setChecked(True)
         self.chk_ent_show_prices.setCursor(Qt.CursorShape.PointingHandCursor)
         self.chk_ent_show_prices.toggled.connect(self.generate_entries_by_lot_preview)
 
