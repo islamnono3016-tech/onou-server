@@ -1655,8 +1655,8 @@ class ReportsWidget(QWidget):
     def print_current(self):
         from core.print_helper import print_html_report
         idx = self.tabs.currentIndex()
-        # تبويب 6 (بطاقة متابعة الوجبات) وتبويب 9 (وضعية المدخولات حسب المورد والحصة): تطبع بالوضع العمودي Portrait
-        is_landscape = (idx not in (5, 8))
+        # تبويب 6 (بطاقة متابعة الوجبات) يطبع بالوضع العمودي Portrait، وتبويب 9 وباقي التقارير تطبع بالعرض Landscape افتراضياً
+        is_landscape = (idx != 5)
         title = self.tabs.tabText(idx).replace("📄", "").replace("📊", "").replace("🍽️", "").replace("📈", "").replace("📋", "").replace("🔍", "").replace("📦", "").replace("🚚", "").replace("🍲", "").replace("📑", "").replace("🏢", "").replace("📥", "").strip()
         print_html_report(self, self.current_html, is_landscape=is_landscape, job_title=title, direct_print=False)
 

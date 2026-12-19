@@ -3827,7 +3827,7 @@ class ReportGenerator:
     ) -> str:
         """
         توليد مطبوعة وضعية المدخولات للفترة من ... إلى غاية ...
-        حسب الموردين والحصص المعتمدة مطابقة لشكل ورقة Excel الرسمية (مقاس A4 عمودي).
+        حسب الموردين والحصص المعتمدة مطابقة لشكل ورقة Excel الرسمية (مقاس A4 بالعرض Landscape).
         """
         import re
 
@@ -3843,7 +3843,7 @@ class ReportGenerator:
         res_name = data.get("residence_name") or self.get_residence_name_ar()
         dir_name = self.get_directorate_name_ar()
         onou_name = self.db.get_setting("onou_name", "الديوان الوطني للخدمات الجامعية")
-        logo_img_html = self.get_logo_img_html(62)
+        logo_img_html = self.get_logo_img_html(58)
 
         s_disp = self._format_display_date(data["start_date"])
         e_disp = self._format_display_date(data["end_date"])
@@ -3974,32 +3974,40 @@ class ReportGenerator:
             s_name = lot["supplier_name"] or "........................................"
             items = lot["items"]
 
-            # تقسيم متوازن للصفحات العمودية A4 لضمان بقاء التوقيعات دائماً مع الجدول في نفس الصفحة
+            # تقسيم متوازن لصفحات A4 بالعرض (Landscape) لضمان بقاء الإمضاءات مع الجدول في نفس الصفحة دائماً
             if show_prices:
-                if len(items) <= 15:
+                if len(items) <= 12:
                     chunks = [items] if items else [[]]
                     compact_mode = len(items) > 8
                 else:
-                    chunks = [items[:15]]
-                    rem = items[15:]
+                    chunks = [items[:11]]
+                    rem = items[11:]
                     while rem:
-                        chunks.append(rem[:18])
-                        rem = rem[18:]
+                        chunks.append(rem[:16])
+                        rem = rem[16:]
+                    if len(chunks) >= 2 and len(chunks[-1]) < 4 and len(chunks[-2]) > 8:
+                        shift = 4 - len(chunks[-1])
+                        chunks[-1] = chunks[-2][-shift:] + chunks[-1]
+                        chunks[-2] = chunks[-2][:-shift]
                     compact_mode = True
                 cell_pad = "2px 3px" if compact_mode else "3px 4px"
                 font_sz = "9pt" if compact_mode else "9.5pt"
             else:
-                if len(items) <= 18:
+                if len(items) <= 13:
                     chunks = [items] if items else [[]]
-                    compact_mode = len(items) > 12
+                    compact_mode = len(items) > 9
                 else:
-                    chunks = [items[:16]]
-                    rem = items[16:]
+                    chunks = [items[:12]]
+                    rem = items[12:]
                     while rem:
-                        chunks.append(rem[:20])
-                        rem = rem[20:]
+                        chunks.append(rem[:16])
+                        rem = rem[16:]
+                    if len(chunks) >= 2 and len(chunks[-1]) < 4 and len(chunks[-2]) > 8:
+                        shift = 4 - len(chunks[-1])
+                        chunks[-1] = chunks[-2][-shift:] + chunks[-1]
+                        chunks[-2] = chunks[-2][:-shift]
                     compact_mode = True
-                cell_pad = "2.5px 4px" if compact_mode else "3.5px 5px"
+                cell_pad = "2px 4px" if compact_mode else "3px 5px"
                 font_sz = "9.5pt" if compact_mode else "10pt"
 
             lot_title_html = _render_lot_title_html(l_name)
@@ -4096,8 +4104,8 @@ class ReportGenerator:
 <title>وضعية المدخولات للفترة من {s_disp} إلى {e_disp}</title>
 <style>
     @page {{
-        size: A4 portrait;
-        margin: 8mm 10mm;
+        size: A4 landscape;
+        margin: 7mm 9mm;
     }}
     body {{
         font-family: 'Times New Roman', Arial, serif;
@@ -4173,7 +4181,7 @@ class ReportGenerator:
         ws = wb.active
         ws.title = "Feuil1"
         ws.sheet_view.rightToLeft = True
-        ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
+        ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
         ws.page_setup.paperSize = ws.PAPERSIZE_A4
         ws.page_setup.scale = 90
 
