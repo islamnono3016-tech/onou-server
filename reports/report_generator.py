@@ -157,182 +157,8 @@ class ReportGenerator:
     # 1. ورقة الاستهلاك اليومي (قسيمة المطبوعة) - HTML للطباعة و Excel
     # -------------------------------------------------------------
     def generate_daily_voucher_html(self, date_str: str) -> str:
-        """توليد ورقة الاستهلاك اليومي بصيغة HTML أنيقة للطباعة المباشرة وحفظ PDF"""
-        res_name = self.get_residence_name_ar()
-        dir_name = self.get_directorate_name_ar()
-        onou_name = self.db.get_setting("onou_name", "الديوان الوطني للخدمات الجامعية")
-
-        with self.db.get_connection() as conn:
-            # جلب المواد المصروفة لهذا اليوم
-            cur = conn.execute("""
-                SELECT 
-                    a.code, a.name, a.unit, evi.unit_price_ttc,
-                    evi.qty_breakfast, (evi.qty_breakfast * evi.unit_price_ttc) as cost_bf,
-                    evi.qty_lunch, (evi.qty_lunch * evi.unit_price_ttc) as cost_lu,
-                    evi.qty_dinner, (evi.qty_dinner * evi.unit_price_ttc) as cost_di,
-                    evi.total_qty, evi.total_cost
-                FROM exit_voucher_items evi
-                JOIN exit_vouchers ev ON evi.voucher_id = ev.id
-                JOIN articles a ON evi.article_id = a.id
-                WHERE ev.date = ? AND ev.voucher_type = 'KITCHEN' AND ev.residence_id = ?
-                ORDER BY a.id ASC
-            """, (date_str, self.residence_id))
-            raw_items = [dict(r) for r in cur.fetchall()]
-            items = []
-            for r in raw_items:
-                it = dict(r)
-                p_ttc = round(float(it.get("unit_price_ttc", 0.0) or 0.0), 2)
-                c_bf = round(float(it.get("qty_breakfast", 0.0) or 0.0) * p_ttc, 2)
-                c_lu = round(float(it.get("qty_lunch", 0.0) or 0.0) * p_ttc, 2)
-                c_di = round(float(it.get("qty_dinner", 0.0) or 0.0) * p_ttc, 2)
-                it["unit_price_ttc"] = p_ttc
-                it["cost_bf"] = c_bf
-                it["cost_lu"] = c_lu
-                it["cost_di"] = c_di
-                it["total_cost"] = round(c_bf + c_lu + c_di, 2)
-                items.append(it)
-
-            # جلب إحصائيات التذاكر للإقامة المحددة حصراً
-            meal_rec = self.meals_svc.get_daily_record(date_str, self.residence_id)
-
-        # حساب المجاميع
-        tot_bf_cost = sum(it["cost_bf"] for it in items)
-        tot_lu_cost = sum(it["cost_lu"] for it in items)
-        tot_di_cost = sum(it["cost_di"] for it in items)
-        grand_total = sum(it["total_cost"] for it in items)
-
-        rows_html = ""
-        for i, it in enumerate(items, 1):
-            rows_html += f"""
-            <tr>
-                <td style="text-align:right; font-weight:bold;">{it['total_cost']:,.2f}</td>
-                <td style="text-align:center; font-weight:bold;">{it['total_qty']}</td>
-                <td style="text-align:right;">{it['cost_di']:,.2f}</td>
-                <td style="text-align:center;">{it['qty_dinner'] if it['qty_dinner'] > 0 else '-'}</td>
-                <td style="text-align:right;">{it['cost_lu']:,.2f}</td>
-                <td style="text-align:center;">{it['qty_lunch'] if it['qty_lunch'] > 0 else '-'}</td>
-                <td style="text-align:right;">{it['cost_bf']:,.2f}</td>
-                <td style="text-align:center;">{it['qty_breakfast'] if it['qty_breakfast'] > 0 else '-'}</td>
-                <td style="text-align:right;">{it['unit_price_ttc']:,.2f}</td>
-                <td style="text-align:center;">{it['unit']}</td>
-                <td style="text-align:right; font-weight:bold;">{it['name']}</td>
-                <td style="text-align:center;">{i:02d}</td>
-            </tr>
-            """
-
-        logo_img_html = self.get_logo_img_html(56)
-        d_note = (meal_rec.get("notes") or "").strip()
-        daily_note_html = f'<div style="margin-top:10px; border:1px solid #000; padding:6px; font-size:11px; text-align:right;"><strong>ملاحظـــة : </strong> {d_note}</div>' if d_note else '<div style="margin-top:10px; border:1px solid #000; padding:6px; font-size:11px; text-align:right;"><strong>ملاحظـــة : </strong> ................................................................................................................................................................................................................</div>'
-
-        html = f"""
-        <!DOCTYPE html>
-        <html dir="rtl" lang="ar">
-        <head>
-            <meta charset="utf-8">
-            <title>ورقة الاستهلاك اليومي - {date_str}</title>
-            <style>
-                body {{ font-family: 'Segoe UI', Tahoma, Arial, sans-serif; margin: 20px; font-size: 11px; }}
-                .header-table {{ width: 100%; border-collapse: collapse; margin-bottom: 12px; }}
-                .header-table td {{ padding: 3px; }}
-                .title-box {{ text-align: center; font-size: 16px; font-weight: bold; border: 2px solid #0F2D25; padding: 6px; margin: 8px 0; background-color: #F8FAFC; }}
-                table.data-table {{ width: 100%; border-collapse: collapse; margin-top: 8px; }}
-                table.data-table th, table.data-table td {{ border: 1px solid #334155; padding: 4px 6px; }}
-                table.data-table th {{ background-color: #E2E8F0; text-align: center; font-size: 11px; }}
-                .totals-row td {{ background-color: #F1F5F9; font-weight: bold; }}
-                .stats-box {{ display: flex; justify-content: space-between; margin-top: 15px; border: 1px solid #94A3B8; padding: 10px; background-color: #F8FAFC; }}
-                .sign-box {{ width: 100%; margin-top: 25px; }}
-                .sign-box td {{ text-align: center; font-weight: bold; width: 33%; padding-top: 10px; }}
-            </style>
-        </head>
-        <body>
-            <table class="header-table" width="100%" border="0" cellpadding="0" cellspacing="0">
-                <tr>
-                    <td colspan="3" align="center" style="text-align:center; font-size:13px; font-weight:bold; padding-bottom:6px;">
-                        الجمهورية الجزائرية الديمقراطية الشعبية
-                    </td>
-                </tr>
-                <tr>
-                    <td width="38%" align="right" style="width:38%; text-align:right; font-size:10px; font-weight:bold; vertical-align:middle; line-height:1.4;">
-                        وزارة التعليم العالي والبحث العلمي<br>
-                        {onou_name}<br>
-                        {dir_name}<br>
-                        {res_name}
-                    </td>
-                    <td width="24%" align="center" style="width:24%; text-align:center; vertical-align:middle;">
-                        {logo_img_html}
-                    </td>
-                    <td width="38%" align="left" style="width:38%; text-align:left; font-size:9.5px; font-weight:bold; vertical-align:middle; line-height:1.4; direction:ltr;">
-                        RÉPUBLIQUE ALGÉRIENNE DÉMOCRATIQUE ET POPULAIRE<br>
-                        MINISTÈRE DE L'ENSEIGNEMENT SUPÉRIEUR<br>
-                        OFFICE NATIONAL DES ŒUVRES UNIVERSITAIRES<br>
-                        DIRECTION DES ŒUVRES UNIVERSITAIRES OUARGLA POLE
-                    </td>
-                </tr>
-            </table>
-
-            <div class="title-box" style="text-align:center; font-size:18px; font-weight:bold; margin:6px 0 2px 0;">ورقـــة الإسـتـهـلاك اليومـــي</div>
-            <div style="text-align:center; font-size:12px; font-weight:bold; margin-bottom:10px;">ليــــوم : {date_str}</div>
-
-            <table class="data-table" width="100%" border="1" cellspacing="0" cellpadding="4">
-                <thead>
-                    <tr>
-                        <th colspan="2">المجمــــوع</th>
-                        <th colspan="2">وجبـة العشـاء</th>
-                        <th colspan="2">وجبـة الغــذاء</th>
-                        <th colspan="2">فطور الصباح</th>
-                        <th rowspan="2">السعر TTC</th>
-                        <th rowspan="2">الوحدة</th>
-                        <th rowspan="2">إسـم المــــادة</th>
-                        <th rowspan="2">الرقم</th>
-                    </tr>
-                    <tr>
-                        <th>المبلغ</th><th>الكمية</th>
-                        <th>المبلغ</th><th>الكمية</th>
-                        <th>المبلغ</th><th>الكمية</th>
-                        <th>المبلغ</th><th>الكمية</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {rows_html if rows_html else '<tr><td colspan="12" style="text-align:center; padding:15px;">لا توجد مواد مستهلكة مسجلة في هذا اليوم</td></tr>'}
-                </tbody>
-                <tfoot>
-                    <tr class="totals-row">
-                        <td style="text-align:right; font-size:12px; color:#0F2D25;">{grand_total:,.2f} دج</td><td>-</td>
-                        <td style="text-align:right;">{tot_di_cost:,.2f}</td><td>-</td>
-                        <td style="text-align:right;">{tot_lu_cost:,.2f}</td><td>-</td>
-                        <td style="text-align:right;">{tot_bf_cost:,.2f}</td><td>-</td>
-                        <td colspan="4" style="text-align:center;">المجـــــــــاميع الإجماليـــــة</td>
-                    </tr>
-                </tfoot>
-            </table>
-
-            <div style="margin-top: 15px; border: 1px solid #64748B; padding: 8px;">
-                <strong>إحصائيات اليوم الغذائي والتذاكر:</strong><br>
-                • عدد وجبات الفطور: <strong>{meal_rec['bf_total']}</strong> | 
-                • عدد وجبات الغداء: <strong>{meal_rec['lu_total']}</strong> | 
-                • عدد وجبات العشاء: <strong>{meal_rec['di_total']}</strong> | 
-                • معدل المستفيدين )غداء+عشاء(/2: <strong>{self._fmt_excel_qty(meal_rec.get('average_daily_meals', 0))}</strong> | 
-                • تكلفة اليوم الغذائي للطالب: <strong>{meal_rec['student_daily_cost']:,.2f} دج</strong>
-            </div>
-
-            {daily_note_html}
-
-            <table width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%; margin-top:20px; border-collapse:collapse;">
-                <tr>
-                    <td width="33%" align="center" style="width:33%; text-align:center; font-weight:bold; font-size:12px; border:none;">مدير الإقامة الجامعية</td>
-                    <td width="34%" align="center" style="width:34%; text-align:center; font-weight:bold; font-size:12px; border:none;">رئيس مصلحة الإطعام</td>
-                    <td width="33%" align="center" style="width:33%; text-align:center; font-weight:bold; font-size:12px; border:none;">مسير المطعم / المخزني</td>
-                </tr>
-                <tr>
-                    <td align="center" style="padding-top:35px; text-align:center; border:none; color:#94A3B8;">...................................</td>
-                    <td align="center" style="padding-top:35px; text-align:center; border:none; color:#94A3B8;">...................................</td>
-                    <td align="center" style="padding-top:35px; text-align:center; border:none; color:#94A3B8;">...................................</td>
-                </tr>
-            </table>
-        </body>
-        </html>
-        """
-        return html
+        """توليد ورقة الاستهلاك اليومي المعتمدة بصيغة HTML أنيقة للطباعة المباشرة وحفظ PDF"""
+        return self.generate_daily_voucher_html_v2(date_str=date_str)
 
     # -------------------------------------------------------------
     # 2. تصدير بطاقة الجرد الشهري العام إلى Excel (مثل ورقة جرد)
@@ -496,7 +322,7 @@ class ReportGenerator:
         onou_name = self.db.get_setting("onou_name", "الديوان الوطني للخدمات الجامعية")
 
         sheet_data = self.stock_svc.get_daily_sheet_data(date_str, self.residence_id)
-        articles = [a for a in sheet_data["articles"] if (a["bf_qty"] > 0 or a["lu_qty"] > 0 or a["di_qty"] > 0 or a["loan_out_qty"] > 0)]
+        articles = [a for a in sheet_data["articles"] if (a.get("bf_qty", 0) > 0 or a.get("lu_qty", 0) > 0 or a.get("di_qty", 0) > 0 or a.get("loan_out_qty", 0) > 0 or a.get("waste_qty", 0) > 0)]
         meals = sheet_data["meals"]
 
         weekday = self._get_arabic_weekday(date_str)
@@ -513,6 +339,17 @@ class ReportGenerator:
                 <ul style="margin:3px 0 2px 0; padding-right:20px; list-style-type:square;">
                     {notes_items}
                 </ul>
+            </div>
+            """
+
+        waste_items = [a for a in articles if a.get("waste_qty", 0) > 0]
+        waste_notes_html = ""
+        if waste_items:
+            w_items_str = " | ".join(f"<strong>{w['name']}</strong>: {w['waste_qty']:g} {w['unit']} ({w.get('waste_reason') or 'تالف'})" for w in waste_items)
+            waste_notes_html = f"""
+            <div style="margin-top:4px; margin-bottom:3px; border:1px solid #DC2626; padding:3px 8px; background:#FEF2F2; font-size:8.5pt; text-align:right;">
+                <span style="font-weight:bold; color:#DC2626;">🗑️ مواد تالفة مسجلة بالإتلاف (تسقط من المخزون ولا تُحسب في مصاريف الوجبات): </span>
+                <span style="color:#0F172A;">{w_items_str}</span>
             </div>
             """
 
@@ -537,6 +374,7 @@ class ReportGenerator:
         calc_tot_bf = 0.0
         calc_tot_lu = 0.0
         calc_tot_di = 0.0
+        tot_waste_qty = 0.0
         rows_html = ""
         for i, a in enumerate(articles, 1):
             p_ttc = round(float(a.get("price_ttc", 0.0) or 0.0), 2)
@@ -550,10 +388,16 @@ class ReportGenerator:
             calc_tot_lu = round(calc_tot_lu + c_lu, 2)
             calc_tot_di = round(calc_tot_di + c_di, 2)
 
+            w_q = float(a.get("waste_qty", 0.0) or 0.0)
+            tot_waste_qty = round(tot_waste_qty + w_q, 4)
+            w_q_str = f"{w_q:g}" if w_q > 0 else "-"
+            w_style = "border:1px solid #000000; text-align:center; font-weight:bold; color:#DC2626; padding:0px 2px; background:#FEF2F2;" if w_q > 0 else "border:1px solid #000000; text-align:center; color:#94A3B8; padding:0px 2px;"
+
             rows_html += f"""
             <tr>
                 <td style="border:1px solid #000000; text-align:right; font-weight:bold; padding:0px 2px;">{tot_exp:,.2f}</td>
                 <td style="border:1px solid #000000; text-align:center; font-weight:bold; padding:0px 2px;">{tot_q if tot_q > 0 else '-'}</td>
+                <td style="{w_style}">{w_q_str}</td>
                 <td style="border:1px solid #000000; text-align:right; padding:0px 2px;">{c_di:,.2f}</td>
                 <td style="border:1px solid #000000; text-align:center; padding:0px 2px;">{a['di_qty'] if a['di_qty'] > 0 else '-'}</td>
                 <td style="border:1px solid #000000; text-align:right; padding:0px 2px;">{c_lu:,.2f}</td>
@@ -718,6 +562,7 @@ class ReportGenerator:
                         <thead>
                             <tr>
                                 <th colspan="2" style="border:1px solid #000; background:#F1F5F9; text-align:center; padding:2px 3px;">المجموع</th>
+                                <th rowspan="2" style="border:1px solid #000; background:#F1F5F9; text-align:center; padding:2px 3px; min-width:42px;">الإتلاف<br><span style="font-size:7pt; font-weight:bold; color:#DC2626;">(كمية)</span></th>
                                 <th colspan="2" style="border:1px solid #000; background:#F1F5F9; text-align:center; padding:2px 3px;">وجبة العشاء</th>
                                 <th colspan="2" style="border:1px solid #000; background:#F1F5F9; text-align:center; padding:2px 3px;">وجبة الغداء</th>
                                 <th colspan="2" style="border:1px solid #000; background:#F1F5F9; text-align:center; padding:2px 3px;">فطور الصباح</th>
@@ -734,12 +579,13 @@ class ReportGenerator:
                             </tr>
                         </thead>
                         <tbody>
-                            {rows_html if rows_html else '<tr><td colspan="12" style="text-align:center; padding:15px; color:#64748B; border:1px solid #000;">لا توجد مواد مستهلكة مسجلة في هذا اليوم</td></tr>'}
+                            {rows_html if rows_html else '<tr><td colspan="13" style="text-align:center; padding:15px; color:#64748B; border:1px solid #000;">لا توجد مواد مستهلكة أو تالفة مسجلة في هذا اليوم</td></tr>'}
                         </tbody>
                         <tfoot>
                             <tr style="background:#F1F5F9; font-weight:bold;">
                                 <td style="border:1px solid #000; text-align:right; color:#0F2D25; font-size:11px; padding:2px 3px;">{grand_tot:,.2f} دج</td>
                                 <td style="border:1px solid #000; text-align:center; padding:2px 3px;">-</td>
+                                <td style="border:1px solid #000; text-align:center; color:{'#DC2626' if tot_waste_qty > 0 else '#000'}; font-weight:bold; padding:2px 3px;">{f'{tot_waste_qty:g}' if tot_waste_qty > 0 else '-'}</td>
                                 <td style="border:1px solid #000; text-align:right; padding:2px 3px;">{tot_di:,.2f}</td>
                                 <td style="border:1px solid #000; text-align:center; padding:2px 3px;">-</td>
                                 <td style="border:1px solid #000; text-align:right; padding:2px 3px;">{tot_lu:,.2f}</td>
@@ -755,6 +601,8 @@ class ReportGenerator:
             </table>
 
             {loan_notes_html}
+
+            {waste_notes_html}
 
             {daily_note_html}
 
@@ -855,7 +703,7 @@ class ReportGenerator:
 
         for d_iso in dates:
             sheet_data = self.stock_svc.get_daily_sheet_data(d_iso, self.residence_id)
-            articles = [a for a in sheet_data["articles"] if (a["bf_qty"] > 0 or a["lu_qty"] > 0 or a["di_qty"] > 0 or a["loan_out_qty"] > 0)]
+            articles = [a for a in sheet_data["articles"] if (a.get("bf_qty", 0) > 0 or a.get("lu_qty", 0) > 0 or a.get("di_qty", 0) > 0 or a.get("loan_out_qty", 0) > 0 or a.get("waste_qty", 0) > 0)]
             meals = sheet_data["meals"]
 
             weekday = self._get_arabic_weekday(d_iso)
@@ -971,12 +819,12 @@ class ReportGenerator:
                 ws[f"A{r}"].font = regular_font; ws[f"A{r}"].alignment = Alignment(horizontal="right")
                 for c in range(1, 5): ws.cell(r, c).border = thin_border
 
-            # 3. Data Table (Cols E-P)
+            # 3. Data Table (Cols E-Q with Waste at Col G)
             headers_r6 = [
                 ("E6", "F6", "المجموع"),
-                ("G6", "H6", "وجبة العشاء"),
-                ("I6", "J6", "وجبة الغداء"),
-                ("K6", "L6", "فطور الصباح"),
+                ("H6", "I6", "وجبة العشاء"),
+                ("J6", "K6", "وجبة الغداء"),
+                ("L6", "M6", "فطور الصباح"),
             ]
             for start_c, end_c, title in headers_r6:
                 ws.merge_cells(f"{start_c}:{end_c}")
@@ -984,56 +832,68 @@ class ReportGenerator:
                 ws[start_c].font = bold_font; ws[start_c].fill = header_fill
                 ws[start_c].alignment = Alignment(horizontal="center", vertical="center")
 
-            ws.merge_cells("M6:M7"); ws["M6"] = "السعر TTC"
-            ws.merge_cells("N6:N7"); ws["N6"] = "الوحدة"
-            ws.merge_cells("O6:O7"); ws["O6"] = "إسم المادة"
-            ws.merge_cells("P6:P7"); ws["P6"] = "رقم"
+            ws.merge_cells("G6:G7"); ws["G6"] = "الإتلاف (كمية)"
+            ws["G6"].font = bold_font; ws["G6"].fill = header_fill
+            ws["G6"].alignment = Alignment(horizontal="center", vertical="center")
 
-            for col_letter in ["M", "N", "O", "P"]:
+            ws.merge_cells("N6:N7"); ws["N6"] = "السعر TTC"
+            ws.merge_cells("O6:O7"); ws["O6"] = "الوحدة"
+            ws.merge_cells("P6:P7"); ws["P6"] = "إسم المادة"
+            ws.merge_cells("Q6:Q7"); ws["Q6"] = "رقم"
+
+            for col_letter in ["N", "O", "P", "Q"]:
                 ws[f"{col_letter}6"].font = bold_font; ws[f"{col_letter}6"].fill = header_fill
                 ws[f"{col_letter}6"].alignment = Alignment(horizontal="center", vertical="center")
 
             ws["E7"] = "المبلغ"; ws["F7"] = "كمية"
-            ws["G7"] = "المبلغ"; ws["H7"] = "كمية"
-            ws["I7"] = "المبلغ"; ws["J7"] = "كمية"
-            ws["K7"] = "المبلغ"; ws["L7"] = "كمية"
-            for c in range(5, 17):
+            ws["H7"] = "المبلغ"; ws["I7"] = "كمية"
+            ws["J7"] = "المبلغ"; ws["K7"] = "كمية"
+            ws["L7"] = "المبلغ"; ws["M7"] = "كمية"
+            for c in range(5, 18):
                 ws.cell(7, c).font = bold_font; ws.cell(7, c).fill = header_fill
                 ws.cell(7, c).alignment = Alignment(horizontal="center", vertical="center")
                 ws.cell(6, c).border = thin_border; ws.cell(7, c).border = thin_border
 
             # Data Rows
             cur_r = 8
+            tot_excel_waste = 0.0
             for i, a in enumerate(articles, 1):
                 tot_q = a["bf_qty"] + a["lu_qty"] + a["di_qty"]
+                w_q = float(a.get("waste_qty", 0.0) or 0.0)
+                tot_excel_waste += w_q
+
                 ws.cell(cur_r, 5, a["total_expense"]).number_format = "#,##0.00"
                 ws.cell(cur_r, 5).font = bold_font
                 ws.cell(cur_r, 6, tot_q if tot_q > 0 else "-")
-                ws.cell(cur_r, 7, a["cost_di"]).number_format = "#,##0.00"
-                ws.cell(cur_r, 8, a["di_qty"] if a["di_qty"] > 0 else "-")
-                ws.cell(cur_r, 9, a["cost_lu"]).number_format = "#,##0.00"
-                ws.cell(cur_r, 10, a["lu_qty"] if a["lu_qty"] > 0 else "-")
-                ws.cell(cur_r, 11, a["cost_bf"]).number_format = "#,##0.00"
-                ws.cell(cur_r, 12, a["bf_qty"] if a["bf_qty"] > 0 else "-")
-                ws.cell(cur_r, 13, a["price_ttc"]).number_format = "#,##0.00"
-                ws.cell(cur_r, 14, a["unit"])
-                ws.cell(cur_r, 15, a["name"]).font = bold_font
-                ws.cell(cur_r, 16, i)
+                ws.cell(cur_r, 7, w_q if w_q > 0 else "-")
+                if w_q > 0:
+                    ws.cell(cur_r, 7).font = bold_font
+                ws.cell(cur_r, 8, a["cost_di"]).number_format = "#,##0.00"
+                ws.cell(cur_r, 9, a["di_qty"] if a["di_qty"] > 0 else "-")
+                ws.cell(cur_r, 10, a["cost_lu"]).number_format = "#,##0.00"
+                ws.cell(cur_r, 11, a["lu_qty"] if a["lu_qty"] > 0 else "-")
+                ws.cell(cur_r, 12, a["cost_bf"]).number_format = "#,##0.00"
+                ws.cell(cur_r, 13, a["bf_qty"] if a["bf_qty"] > 0 else "-")
+                ws.cell(cur_r, 14, a["price_ttc"]).number_format = "#,##0.00"
+                ws.cell(cur_r, 15, a["unit"])
+                ws.cell(cur_r, 16, a["name"]).font = bold_font
+                ws.cell(cur_r, 17, i)
 
                 ws.cell(cur_r, 5).alignment = Alignment(horizontal="right")
                 ws.cell(cur_r, 6).alignment = Alignment(horizontal="center")
-                ws.cell(cur_r, 7).alignment = Alignment(horizontal="right")
-                ws.cell(cur_r, 8).alignment = Alignment(horizontal="center")
-                ws.cell(cur_r, 9).alignment = Alignment(horizontal="right")
-                ws.cell(cur_r, 10).alignment = Alignment(horizontal="center")
-                ws.cell(cur_r, 11).alignment = Alignment(horizontal="right")
-                ws.cell(cur_r, 12).alignment = Alignment(horizontal="center")
-                ws.cell(cur_r, 13).alignment = Alignment(horizontal="right")
-                ws.cell(cur_r, 14).alignment = Alignment(horizontal="center")
-                ws.cell(cur_r, 15).alignment = Alignment(horizontal="right")
-                ws.cell(cur_r, 16).alignment = Alignment(horizontal="center")
+                ws.cell(cur_r, 7).alignment = Alignment(horizontal="center")
+                ws.cell(cur_r, 8).alignment = Alignment(horizontal="right")
+                ws.cell(cur_r, 9).alignment = Alignment(horizontal="center")
+                ws.cell(cur_r, 10).alignment = Alignment(horizontal="right")
+                ws.cell(cur_r, 11).alignment = Alignment(horizontal="center")
+                ws.cell(cur_r, 12).alignment = Alignment(horizontal="right")
+                ws.cell(cur_r, 13).alignment = Alignment(horizontal="center")
+                ws.cell(cur_r, 14).alignment = Alignment(horizontal="right")
+                ws.cell(cur_r, 15).alignment = Alignment(horizontal="center")
+                ws.cell(cur_r, 16).alignment = Alignment(horizontal="right")
+                ws.cell(cur_r, 17).alignment = Alignment(horizontal="center")
 
-                for c in range(5, 17):
+                for c in range(5, 18):
                     ws.cell(cur_r, c).border = thin_border
                 cur_r += 1
 
@@ -1041,16 +901,19 @@ class ReportGenerator:
             ws.cell(cur_r, 5, grand_tot).number_format = "#,##0.00"
             ws.cell(cur_r, 5).font = bold_font
             ws.cell(cur_r, 6, "-").alignment = Alignment(horizontal="center")
-            ws.cell(cur_r, 7, tot_di).number_format = "#,##0.00"
-            ws.cell(cur_r, 8, "-").alignment = Alignment(horizontal="center")
-            ws.cell(cur_r, 9, tot_lu).number_format = "#,##0.00"
-            ws.cell(cur_r, 10, "-").alignment = Alignment(horizontal="center")
-            ws.cell(cur_r, 11, tot_bf).number_format = "#,##0.00"
-            ws.cell(cur_r, 12, "-").alignment = Alignment(horizontal="center")
-            ws.merge_cells(f"M{cur_r}:P{cur_r}")
-            ws[f"M{cur_r}"] = "المجـــــــــاميع الإجماليـــــة"
-            ws[f"M{cur_r}"].font = bold_font; ws[f"M{cur_r}"].alignment = Alignment(horizontal="center")
-            for c in range(5, 17):
+            ws.cell(cur_r, 7, tot_excel_waste if tot_excel_waste > 0 else "-").alignment = Alignment(horizontal="center")
+            if tot_excel_waste > 0:
+                ws.cell(cur_r, 7).font = bold_font
+            ws.cell(cur_r, 8, tot_di).number_format = "#,##0.00"
+            ws.cell(cur_r, 9, "-").alignment = Alignment(horizontal="center")
+            ws.cell(cur_r, 10, tot_lu).number_format = "#,##0.00"
+            ws.cell(cur_r, 11, "-").alignment = Alignment(horizontal="center")
+            ws.cell(cur_r, 12, tot_bf).number_format = "#,##0.00"
+            ws.cell(cur_r, 13, "-").alignment = Alignment(horizontal="center")
+            ws.merge_cells(f"N{cur_r}:Q{cur_r}")
+            ws[f"N{cur_r}"] = "المجـــــــــاميع الإجماليـــــة"
+            ws[f"N{cur_r}"].font = bold_font; ws[f"N{cur_r}"].alignment = Alignment(horizontal="center")
+            for c in range(5, 18):
                 ws.cell(cur_r, c).fill = highlight_fill
                 ws.cell(cur_r, c).border = thin_border
             cur_r += 1
@@ -1149,18 +1012,19 @@ class ReportGenerator:
         thead_html = """
         <thead>
             <tr style="background:#F8FAFC; font-weight:bold; text-align:center;">
-                <th rowspan="2" style="border:1px solid #000; text-align:center; width:13%; padding:1px 2px;">باقي المخزون</th>
-                <th colspan="2" style="border:1px solid #000; text-align:center; width:20%; padding:1px 2px;">المخروجات</th>
-                <th colspan="2" style="border:1px solid #000; text-align:center; width:20%; padding:1px 2px;">المدخولات</th>
-                <th rowspan="2" style="border:1px solid #000; text-align:center; width:13%; padding:1px 2px;">مخزون أول الشهر</th>
-                <th rowspan="2" style="border:1px solid #000; text-align:center; width:9%; padding:1px 2px;">الوحدة</th>
-                <th rowspan="2" style="border:1px solid #000; text-align:center; width:25%; padding:1px 2px;">المواد</th>
+                <th rowspan="2" style="border:1px solid #000; text-align:center; width:12%; padding:1px 2px;">باقي المخزون</th>
+                <th colspan="3" style="border:1px solid #000; text-align:center; width:27%; padding:1px 2px;">المخروجات</th>
+                <th colspan="2" style="border:1px solid #000; text-align:center; width:18%; padding:1px 2px;">المدخولات</th>
+                <th rowspan="2" style="border:1px solid #000; text-align:center; width:12%; padding:1px 2px;">مخزون أول الشهر</th>
+                <th rowspan="2" style="border:1px solid #000; text-align:center; width:8%; padding:1px 2px;">الوحدة</th>
+                <th rowspan="2" style="border:1px solid #000; text-align:center; width:23%; padding:1px 2px;">المواد</th>
             </tr>
             <tr style="background:#F8FAFC; font-weight:bold; text-align:center;">
-                <th style="border:1px solid #000; text-align:center; width:10%; padding:1px 2px;">الإعارة</th>
-                <th style="border:1px solid #000; text-align:center; width:10%; padding:1px 2px;">الإستهلاك</th>
-                <th style="border:1px solid #000; text-align:center; width:10%; padding:1px 2px;">الإستعارة</th>
-                <th style="border:1px solid #000; text-align:center; width:10%; padding:1px 2px;">التوريد</th>
+                <th style="border:1px solid #000; text-align:center; width:9%; padding:1px 2px;">إتلاف</th>
+                <th style="border:1px solid #000; text-align:center; width:9%; padding:1px 2px;">الإعارة</th>
+                <th style="border:1px solid #000; text-align:center; width:9%; padding:1px 2px;">الإستهلاك</th>
+                <th style="border:1px solid #000; text-align:center; width:9%; padding:1px 2px;">الإستعارة</th>
+                <th style="border:1px solid #000; text-align:center; width:9%; padding:1px 2px;">التوريد</th>
             </tr>
         </thead>
         """
@@ -1220,9 +1084,11 @@ class ReportGenerator:
                 li_str = f"{it['loan_in']:g}" if it['loan_in'] > 0 else '-'
                 cons_str = f"{it['cons_out']:g}" if it['cons_out'] > 0 else '-'
                 lo_str = f"{it['loan_out']:g}" if it['loan_out'] > 0 else '-'
+                waste_str = f"{it.get('waste_out', 0):g}" if it.get('waste_out', 0) > 0 else '-'
                 rows_html += f"""
                 <tr>
                     <td style="text-align:center; border:1px solid #000; font-weight:bold; color:#0D9488; padding:0px 2px;">{it['final_stock']:g}</td>
+                    <td style="text-align:center; border:1px solid #000; padding:0px 2px;">{waste_str}</td>
                     <td style="text-align:center; border:1px solid #000; padding:0px 2px;">{lo_str}</td>
                     <td style="text-align:center; border:1px solid #000; padding:0px 2px;">{cons_str}</td>
                     <td style="text-align:center; border:1px solid #000; padding:0px 2px;">{li_str}</td>
@@ -1234,7 +1100,7 @@ class ReportGenerator:
                 """
 
             if not chunk and idx == 0:
-                rows_html = '<tr><td colspan="8" style="text-align:center; padding:15px; border:1px solid #000;">لا توجد بيانات مسجلة في هذه الفترة</td></tr>'
+                rows_html = '<tr><td colspan="9" style="text-align:center; padding:15px; border:1px solid #000;">لا توجد بيانات مسجلة في هذه الفترة</td></tr>'
 
             pb_sep = '<div style="page-break-before: always; height:0; line-height:0; margin:0; padding:0; clear:both;"></div>\n' if idx > 0 else ''
             page_div = f"""
@@ -1725,7 +1591,7 @@ class ReportGenerator:
                     </tr>
                     """
 
-                pb_sep = '<div style="page-break-before: always; height:0; line-height:0; margin:0; padding:0; clear:both;"></div>\n' if global_page_idx > 0 else ''
+                pb_sep = '<div style="page-break-before: always;"></div>\n' if global_page_idx > 0 else ''
                 tables_html += f"""
                 {pb_sep}
                 <div class="lot-page" style="margin: 0; padding: 0; box-sizing: border-box;">
@@ -3508,11 +3374,11 @@ class ReportGenerator:
             period_title = f"جدول تفصيلي لحركة المواد الغذائية لشهر {m_name} {year or ''}"
             items = self.stock_svc.get_detailed_table(year, month, residence_id=self.residence_id)
 
-        ws.merge_cells("A1:H1"); ws["A1"] = "الجمهورية الجزائرية الديمقراطية الشعبية - وزارة التعليم العالي والبحث العلمي"
+        ws.merge_cells("A1:I1"); ws["A1"] = "الجمهورية الجزائرية الديمقراطية الشعبية - وزارة التعليم العالي والبحث العلمي"
         ws["A1"].font = Font(name="Segoe UI", size=11, bold=True); ws["A1"].alignment = Alignment(horizontal="center")
-        ws.merge_cells("A2:H2"); ws["A2"] = f"{dir_name} - {res_name}"
+        ws.merge_cells("A2:I2"); ws["A2"] = f"{dir_name} - {res_name}"
         ws["A2"].font = Font(name="Segoe UI", size=11); ws["A2"].alignment = Alignment(horizontal="center")
-        ws.merge_cells("A3:H3"); ws["A3"] = period_title
+        ws.merge_cells("A3:I3"); ws["A3"] = period_title
         ws["A3"].font = Font(name="Segoe UI", size=13, bold=True, color="0F2D25"); ws["A3"].alignment = Alignment(horizontal="center")
 
         header_fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
@@ -3527,12 +3393,12 @@ class ReportGenerator:
         ws.merge_cells("C5:C6"); ws["C5"] = "مخزون اول الشهر"
         ws.merge_cells("D5:E5"); ws["D5"] = "المذخولات"
         ws["D6"] = "التوريد"; ws["E6"] = "الإستعارة"
-        ws.merge_cells("F5:G5"); ws["F5"] = "المخروجات"
-        ws["F6"] = "الإستهلاك"; ws["G6"] = "الإعارة"
-        ws.merge_cells("H5:H6"); ws["H5"] = "باقي المخزون"
+        ws.merge_cells("F5:H5"); ws["F5"] = "المخروجات"
+        ws["F6"] = "الإستهلاك"; ws["G6"] = "الإعارة"; ws["H6"] = "الإتلاف"
+        ws.merge_cells("I5:I6"); ws["I5"] = "باقي المخزون"
 
         for r in range(5, 7):
-            for c in range(1, 9):
+            for c in range(1, 10):
                 cell = ws.cell(r, c)
                 cell.fill = header_fill; cell.font = header_font
                 cell.alignment = Alignment(horizontal="center", vertical="center")
@@ -3547,16 +3413,17 @@ class ReportGenerator:
             ws.cell(row_idx, 5, it["loan_in"]).number_format = "#,##0.00"
             ws.cell(row_idx, 6, it["cons_out"]).number_format = "#,##0.00"
             ws.cell(row_idx, 7, it["loan_out"]).number_format = "#,##0.00"
-            ws.cell(row_idx, 8, f"=C{row_idx}+D{row_idx}+E{row_idx}-(F{row_idx}+G{row_idx})").number_format = "#,##0.00"
+            ws.cell(row_idx, 8, it.get("waste_out", 0.0)).number_format = "#,##0.00"
+            ws.cell(row_idx, 9, f"=C{row_idx}+D{row_idx}+E{row_idx}-(F{row_idx}+G{row_idx}+H{row_idx})").number_format = "#,##0.00"
 
-            for c in range(1, 9):
+            for c in range(1, 10):
                 ws.cell(row_idx, c).border = thin_border
             row_idx += 1
 
         ws.column_dimensions["A"].width = 28
         ws.column_dimensions["B"].width = 10
-        for col_l in ["C", "D", "E", "F", "G", "H"]:
-            ws.column_dimensions[col_l].width = 16
+        for col_l in ["C", "D", "E", "F", "G", "H", "I"]:
+            ws.column_dimensions[col_l].width = 15
 
         wb.save(save_path)
         return save_path
@@ -3721,6 +3588,773 @@ class ReportGenerator:
         ws.column_dimensions["B"].width = 30
         ws.column_dimensions["C"].width = 30
         ws.column_dimensions["D"].width = 30
+
+        wb.save(save_path)
+        return save_path
+
+
+    def generate_waste_pv_html(self, date_str: str, residence_id: Optional[int] = None) -> str:
+        """
+        توليد محضر إتلاف رسمي لمواد غذائية تالفة / منتهية الصلاحية
+        مطابق للنموذج الإداري والمحاسبي المعتمد لدى وزارة التعليم العالي والديوان الوطني للخدمات الجامعية
+        مع إمضاءات اللجنة الخماسية: مدير الإقامة، المسير المالي، رئيس الإطعام، أمين المخزن، طبيب الإقامة
+        """
+        r_id = residence_id or self.residence_id
+        res_name = self.get_residence_name_ar()
+        dir_name = self.get_directorate_name_ar()
+        onou_name = self.db.get_setting("onou_name", "الديوان الوطني للخدمات الجامعية")
+
+        waste_data = self.stock_svc.get_daily_waste_data(date_str, r_id)
+        wasted_items = [it for it in waste_data["articles"] if it["waste_qty"] > 0]
+
+        weekday = self._get_arabic_weekday(date_str)
+        dt_parts = date_str.split("-")
+        y, m, d = dt_parts[0], int(dt_parts[1]), dt_parts[2]
+        m_name = self._get_arabic_month_name(m)
+
+        logo_img_html = self.get_logo_img_html(36)
+
+        rows_html = ""
+        tot_qty = 0.0
+        tot_val = 0.0
+        for idx, it in enumerate(wasted_items, 1):
+            q = it["waste_qty"]
+            p = it["price_ttc"]
+            v = it["waste_value"]
+            tot_qty += q
+            tot_val += v
+            reason = it.get("waste_reason") or "تالف"
+            notes = it.get("waste_notes") or ""
+
+            rows_html += f"""
+            <tr>
+                <td style="border:1px solid #000; text-align:center; padding:3px 2px;">{notes}</td>
+                <td style="border:1px solid #000; text-align:center; font-weight:600; padding:3px 2px;">{reason}</td>
+                <td style="border:1px solid #000; text-align:right; font-weight:bold; padding:3px 5px;">{v:,.2f}</td>
+                <td style="border:1px solid #000; text-align:right; padding:3px 5px;">{p:,.2f}</td>
+                <td style="border:1px solid #000; text-align:center; font-weight:bold; color:#DC2626; padding:3px 2px;">{q:g}</td>
+                <td style="border:1px solid #000; text-align:center; padding:3px 2px;">{it['unit']}</td>
+                <td style="border:1px solid #000; text-align:right; font-weight:bold; padding:3px 5px;">{it['name']}</td>
+                <td style="border:1px solid #000; text-align:center; font-weight:bold; padding:3px 2px;">{idx:02d}</td>
+            </tr>
+            """
+
+        if not wasted_items:
+            rows_html = '<tr><td colspan="8" style="text-align:center; padding:20px; font-weight:bold; border:1px solid #000;">لا توجد أي مادة مسجلة في سجل الإتلاف لهذا اليوم.</td></tr>'
+
+        return f"""
+        <!DOCTYPE html>
+        <html dir="rtl" lang="ar">
+        <head>
+            <meta charset="utf-8">
+            <title>محضر إتلاف مواد غذائية - {date_str}</title>
+            <style>
+                @page {{
+                    size: A4 portrait;
+                    margin: 8mm 10mm;
+                }}
+                body {{
+                    font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
+                    direction: rtl;
+                    margin: 0;
+                    padding: 0;
+                    font-size: 9pt;
+                    color: #000;
+                }}
+                table {{
+                    width: 100%;
+                    border-collapse: collapse;
+                }}
+                th {{
+                    background: #F1F5F9;
+                    font-weight: bold;
+                    border: 1px solid #000;
+                    text-align: center;
+                    padding: 4px 2px;
+                }}
+            </style>
+        </head>
+        <body>
+            <!-- ترويسة الجمهورية -->
+            <table border="0" cellpadding="0" cellspacing="0" style="margin-bottom:6px;">
+                <tr>
+                    <td align="right" style="text-align:right; font-size:8.5pt; font-weight:bold; width:38%; vertical-align:top; border:none; line-height:1.4;">
+                        الجمهورية الجزائرية الديمقراطية الشعبية<br>
+                        وزارة التعليم العالي والبحث العلمي<br>
+                        {onou_name}<br>
+                        {dir_name}<br>
+                        {res_name}
+                    </td>
+                    <td align="center" style="width:24%; text-align:center; vertical-align:middle; border:none;">
+                        {logo_img_html}
+                    </td>
+                    <td align="left" style="text-align:left; font-size:8.5pt; font-weight:bold; width:38%; vertical-align:top; border:none; line-height:1.4;">
+                        RÉPUBLIQUE ALGÉRIENNE DÉMOCRATIQUE ET POPULAIRE<br>
+                        MINISTÈRE DE L'ENSEIGNEMENT SUPÉRIEUR<br>
+                        OFFICE NATIONAL DES ŒUVRES UNIVERSITAIRES<br>
+                        DOU / RÉSIDENCE UNIVERSITAIRE
+                    </td>
+                </tr>
+            </table>
+
+            <!-- عنوان المحضر الرسمي -->
+            <div style="border: 2px solid #000; background: #F8FAFC; text-align: center; padding: 6px; margin: 8px 0;">
+                <div style="font-size: 14pt; font-weight: bold; color: #0F2D25; letter-spacing: 0.5px;">
+                    محضر إتلاف مواد غذائية غير صالحة للاستهلاك
+                </div>
+                <div style="font-size: 9.5pt; font-weight: bold; margin-top: 3px; color: #334155;">
+                    (Procès-Verbal de Destruction de Denrées Périmées)
+                </div>
+                <div style="font-size: 9.5pt; font-weight: bold; margin-top: 4px; color: #000;">
+                    ليوم: {weekday} {d} {m_name} {y}م
+                </div>
+            </div>
+
+            <!-- الديباجة القانونية والإدارية -->
+            <div style="border: 1px solid #000; padding: 6px 10px; margin-bottom: 8px; font-size: 8.5pt; line-height: 1.6; text-align: justify;">
+                في عام <strong>{y}</strong>، وفي يوم <strong>{weekday}</strong> الموافق لـ <strong>{d} {m_name} {y}م</strong>،
+                اجتمعت اللجنة المكلفة بمعاينة ومراقبة المواد الغذائية المخزنة بالإقامة الجامعية <strong>{res_name}</strong>، والمتكونة من السادة:
+                <br>
+                1. <strong>مدير الإقامة الجامعية</strong> (أو من ينوبه قانوناً) - رئيساً.
+                &nbsp;&nbsp;&nbsp;|&nbsp;&nbsp;&nbsp;
+                2. <strong>المقتصد / المسير المالي</strong> - عضواً.
+                <br>
+                3. <strong>رئيس مصلحة الإطعام</strong> - عضواً.
+                &nbsp;&nbsp;&nbsp;|&nbsp;&nbsp;&nbsp;
+                4. <strong>أمين مخزن التغذية</strong> - عضواً.
+                &nbsp;&nbsp;&nbsp;|&nbsp;&nbsp;&nbsp;
+                5. <strong>طبيب / ممرض الإقامة</strong> - عضواً مقرراً.
+                <br>
+                وبعد المعاينة الميدانية الدقيقة للمواد الغذائية المودعة بالمخزن، تبين عدم صلاحيتها للاستهلاك البشري للأسباب المذكورة أدناه، وتم الاتفاق على إتلافها والتخلص منها نهائياً وفق التنظيم الساري المفعول:
+            </div>
+
+            <!-- جدول المواد المتلفة -->
+            <table>
+                <thead>
+                    <tr>
+                        <th style="width:18%;">ملاحظات</th>
+                        <th style="width:16%;">سبب الإتلاف</th>
+                        <th style="width:13%;">القيمة الإجمالية (دج)</th>
+                        <th style="width:11%;">السعر الفردي TTC</th>
+                        <th style="width:11%;">الكمية المتلفة</th>
+                        <th style="width:8%;">الوحدة</th>
+                        <th style="width:19%;">اسم المادة الغذائية</th>
+                        <th style="width:4%;">الرقم</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {rows_html}
+                    <tr style="background:#F1F5F9; font-weight:bold;">
+                        <td colspan="2" style="border:1px solid #000; text-align:center; padding:4px;">المجموع الإجمالي للإتلاف</td>
+                        <td style="border:1px solid #000; text-align:right; padding:4px 5px; font-size:9.5pt; color:#0F2D25;">{tot_val:,.2f} دج</td>
+                        <td style="border:1px solid #000; text-align:center;">-</td>
+                        <td style="border:1px solid #000; text-align:center; color:#DC2626; font-size:9.5pt;">{tot_qty:g}</td>
+                        <td colspan="3" style="border:1px solid #000; text-align:center;">عدد البنود المتلفة: {len(wasted_items)} مادة</td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <!-- إقرار الإتلاف الفعلي -->
+            <div style="border: 1px solid #000; padding: 6px 10px; margin-top: 8px; font-size: 8.5pt; line-height: 1.5; text-align: justify; background: #FAF5FF;">
+                <strong>إقرار اللجنة:</strong>
+                نشهد نحن أعضاء اللجنة الموقعين أدناه، أن المواد الغذائية المبينة بالجدول أعلاه قد تم إتلافها فعلياً وإعدامها حرقاً أو طمراً أو سكب مواد كيميائية مطهرة عليها بما يمنع استهلاكها إطلاقاً، وذلك بحضور كامل أعضاء اللجنة، وحُرِّر هذا المحضر للرجوع إليه عند الحاجة وإسقاط الكميات رسمياً من السجلات المخزنية والمحاسبية.
+            </div>
+
+            <!-- مربع التوقيعات الخماسي -->
+            <table style="margin-top: 10px; border: 1px solid #000; text-align: center;">
+                <tr style="background: #F8FAFC; font-weight: bold; font-size: 8pt;">
+                    <th style="width:20%; border:1px solid #000; padding:4px;">أمين مخزن التغذية</th>
+                    <th style="width:20%; border:1px solid #000; padding:4px;">طبيب / ممرض الإقامة</th>
+                    <th style="width:20%; border:1px solid #000; padding:4px;">رئيس مصلحة الإطعام</th>
+                    <th style="width:20%; border:1px solid #000; padding:4px;">المسير المالي / المقتصد</th>
+                    <th style="width:20%; border:1px solid #000; padding:4px;">مدير الإقامة الجامعية</th>
+                </tr>
+                <tr style="height: 70px;">
+                    <td style="border:1px solid #000; vertical-align:bottom; padding-bottom:5px; font-size:7.5pt; color:#64748B;">الإمضاء والختم:</td>
+                    <td style="border:1px solid #000; vertical-align:bottom; padding-bottom:5px; font-size:7.5pt; color:#64748B;">الإمضاء والختم:</td>
+                    <td style="border:1px solid #000; vertical-align:bottom; padding-bottom:5px; font-size:7.5pt; color:#64748B;">الإمضاء والختم:</td>
+                    <td style="border:1px solid #000; vertical-align:bottom; padding-bottom:5px; font-size:7.5pt; color:#64748B;">الإمضاء والختم:</td>
+                    <td style="border:1px solid #000; vertical-align:bottom; padding-bottom:5px; font-size:7.5pt; color:#64748B;">الختم الرسمي والإمضاء:</td>
+                </tr>
+            </table>
+        </body>
+        </html>
+        """
+
+    # -------------------------------------------------------------
+    # 9. وضعية المدخولات للفترة (من .. إلى غاية ..) حسب الموردين والحصة (Excel)
+    # -------------------------------------------------------------
+    def _format_display_date(self, date_str: str) -> str:
+        try:
+            parts = date_str.split("-")
+            if len(parts) == 3:
+                return f"{parts[2]}/{parts[1]}/{parts[0]}"
+        except Exception:
+            pass
+        return date_str
+
+    def _make_excel_bidi_line_table(self, cells_rtl_to_ltr: list, font_size_pt: float, margin_css: str) -> str:
+        """
+        بناء سطر متمركز داخل جدول أحادي الصف بترتيب خلايا ثابت من اليسار لليمين في Qt
+        لتفادي انقلاب النقطتين (:) أو تداخل التواريخ والأسماء اللاتينية عند معاينة الطباعة QPrintPreviewDialog.
+        cells_rtl_to_ltr: قائمة من القيم مرتبة من اليمين إلى اليسار [أقصى اليمين, ..., أقصى اليسار]
+        """
+        tds = []
+        for idx, item in enumerate(reversed(cells_rtl_to_ltr)):
+            if isinstance(item, tuple):
+                txt, extra_style, extra_dir = item
+            else:
+                txt, extra_style, extra_dir = item, "", ""
+            dir_attr = f' dir="{extra_dir}"' if extra_dir else ""
+            tds.append(
+                f'<td{dir_attr} style="border:none; padding:0 3px; white-space:nowrap; {extra_style}">{txt}</td>'
+            )
+        return (
+            f'<table align="center" border="0" cellpadding="0" cellspacing="0" '
+            f'style="margin:{margin_css}; border-collapse:collapse; font-family:\'Times New Roman\', Arial, serif; '
+            f'font-size:{font_size_pt}pt; font-weight:bold; color:#000000;">'
+            f'<tr>{"".join(tds)}</tr></table>'
+        )
+
+    def generate_income_by_lot_supplier_html(
+        self,
+        start_date: str,
+        end_date: str,
+        lot_key: str = "ALL",
+        supplier_filter: str = "ALL",
+        hide_zero: bool = False,
+        show_prices: bool = False,
+    ) -> str:
+        """
+        توليد مطبوعة وضعية المدخولات للفترة من ... إلى غاية ...
+        حسب الموردين والحصص المعتمدة مطابقة لشكل ورقة Excel الرسمية (مقاس A4 عمودي).
+        """
+        import re
+
+        data = self.stock_svc.get_income_situation_by_lot_supplier(
+            start_date=start_date,
+            end_date=end_date,
+            lot_key=lot_key,
+            supplier_filter=supplier_filter,
+            residence_id=self.residence_id,
+            hide_zero=hide_zero,
+        )
+        lots = data.get("lots", [])
+        res_name = data.get("residence_name") or self.get_residence_name_ar()
+        dir_name = self.get_directorate_name_ar()
+        onou_name = self.db.get_setting("onou_name", "الديوان الوطني للخدمات الجامعية")
+        logo_img_html = self.get_logo_img_html(62)
+
+        s_disp = self._format_display_date(data["start_date"])
+        e_disp = self._format_display_date(data["end_date"])
+
+        gov_header_html = f"""
+        <table width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse;">
+            <tr>
+                <td align="center" style="text-align:center; font-size:12.5pt; font-weight:bold; color:#000000; font-family:'Times New Roman', Arial, serif; border:none; padding:0 0 1px 0;">
+                    الجمهورية الجزائرية الديمقراطية الشعبية
+                </td>
+            </tr>
+            <tr>
+                <td align="center" style="text-align:center; font-size:12pt; font-weight:bold; color:#000000; font-family:'Times New Roman', Arial, serif; border:none; padding:0 0 2px 0;">
+                    وزارة التعليم العالي والبحث العلمي
+                </td>
+            </tr>
+        </table>
+        <table width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse; margin-bottom:1px;">
+            <tr>
+                <td width="24%" align="left" style="width:24%; vertical-align:middle; border:none; padding:1px 10px 1px 4px;">
+                    {logo_img_html}
+                </td>
+                <td width="76%" align="right" style="width:76%; vertical-align:middle; font-size:10.5pt; line-height:1.35; font-weight:bold; color:#000000; border:none; font-family:'Times New Roman', Arial, serif; padding:1px 0;">
+                    <p align="right" style="margin:0; font-family:'Times New Roman', Arial, serif; font-size:10.5pt;">{onou_name}</p>
+                    <p align="right" style="margin:0; font-family:'Times New Roman', Arial, serif; font-size:10.5pt;">{dir_name}</p>
+                    <p align="right" style="margin:0; font-family:'Times New Roman', Arial, serif; font-size:10.5pt;">{res_name}</p>
+                </td>
+            </tr>
+        </table>
+        """
+
+        period_banner_html = self._make_excel_bidi_line_table(
+            [
+                "وضعية المدخولات للفترة من",
+                ":",
+                (s_disp, "padding:0 10px 0 3px;", "ltr"),
+                "إلى غاية",
+                ":",
+                (e_disp, "padding:0 3px;", "ltr"),
+            ],
+            font_size_pt=11.0,
+            margin_css="4px auto 1px auto",
+        )
+
+        th_font_css = "font-family:'Times New Roman', Arial, serif; font-size:10.5pt; font-weight:bold;"
+        if show_prices:
+            thead_html = f"""
+            <thead>
+                <tr style="background:#FFFFFF; font-weight:bold;">
+                    <th width="16%" style="border:1px solid #000000; width:16%; text-align:center; padding:3.5px 3px; {th_font_css}">المبلغ دج</th>
+                    <th width="14%" style="border:1px solid #000000; width:14%; text-align:center; padding:3.5px 3px; {th_font_css}">السعر TTC</th>
+                    <th width="13%" style="border:1px solid #000000; width:13%; text-align:center; padding:3.5px 3px; {th_font_css}">الكمية</th>
+                    <th width="9%" style="border:1px solid #000000; width:9%; text-align:center; padding:3.5px 3px; {th_font_css}">الوحدة</th>
+                    <th width="39%" style="border:1px solid #000000; width:39%; text-align:center; padding:3.5px 4px; {th_font_css}">التعيين</th>
+                    <th width="9%" style="border:1px solid #000000; width:9%; text-align:center; padding:3.5px 2px; white-space:nowrap; {th_font_css}">الرقم</th>
+                </tr>
+            </thead>
+            """
+        else:
+            thead_html = f"""
+            <thead>
+                <tr style="background:#FFFFFF; font-weight:bold;">
+                    <th width="21%" style="border:1px solid #000000; width:21%; text-align:center; padding:3.5px 4px; {th_font_css}">الكمية</th>
+                    <th width="11%" style="border:1px solid #000000; width:11%; text-align:center; padding:3.5px 4px; {th_font_css}">الوحدة</th>
+                    <th width="60%" style="border:1px solid #000000; width:60%; text-align:center; padding:3.5px 6px; {th_font_css}">التعيين</th>
+                    <th width="8%" style="border:1px solid #000000; width:8%; text-align:center; padding:3.5px 2px; {th_font_css}">الرقم</th>
+                </tr>
+            </thead>
+            """
+
+        def _make_signatures_html(is_compact: bool) -> str:
+            top_m = "10px" if is_compact else "14px"
+            sig_css = "font-family:'Times New Roman', Arial, serif; font-size:10.5pt; font-weight:bold; border:none; padding:2px;"
+            return f"""
+            <table width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%; margin-top:{top_m}; margin-bottom:4px; border-collapse:collapse; page-break-inside:avoid;">
+                <tr>
+                    <td width="33%" align="center" style="width:33.3%; text-align:center; {sig_css}">
+                        <u>مدير الإقامة</u>
+                    </td>
+                    <td width="34%" align="center" style="width:33.4%; text-align:center; {sig_css}">
+                        <u>رئيس مصلحة الإطعام</u>
+                    </td>
+                    <td width="33%" align="center" style="width:33.3%; text-align:center; {sig_css}">
+                        <u>المخزن</u>
+                    </td>
+                </tr>
+            </table>
+            """
+
+        def _render_lot_title_html(l_name_val: str) -> str:
+            if ":" in l_name_val:
+                l_prefix, l_rest = [p.strip() for p in l_name_val.split(":", 1)]
+                m_num = re.match(r"^(\d+)\s+(.*)$", l_rest)
+                if m_num:
+                    return self._make_excel_bidi_line_table(
+                        [l_prefix, ":", (m_num.group(1), "", "ltr"), (m_num.group(2), "", "rtl")],
+                        font_size_pt=10.5,
+                        margin_css="1px auto 3px auto",
+                    )
+                return self._make_excel_bidi_line_table(
+                    [l_prefix, ":", (l_rest, "", "rtl")],
+                    font_size_pt=10.5,
+                    margin_css="1px auto 3px auto",
+                )
+            return f'<div align="center" style="text-align:center; font-size:10.5pt; font-weight:bold; color:#000000; font-family:\'Times New Roman\', Arial, serif; margin:1px 0 3px 0;">{l_name_val}</div>'
+
+        def _render_supplier_html(s_name_val: str) -> str:
+            font_sz_supp = 9.5 if len(s_name_val) > 52 else 10.5
+            m_tail = re.match(r"^(.*?[\u0600-\u06FF])\s+([A-Za-z0-9/._-]+(?:\s+[A-Za-z0-9/._-]+)*)$", s_name_val)
+            if m_tail:
+                return self._make_excel_bidi_line_table(
+                    ["المورد", ":", (m_tail.group(1), "", "rtl"), (m_tail.group(2), "", "ltr")],
+                    font_size_pt=font_sz_supp,
+                    margin_css="0 auto 6px auto",
+                )
+            is_latin_only = bool(re.match(r"^[A-Za-z0-9\s/._-]+$", s_name_val))
+            return self._make_excel_bidi_line_table(
+                ["المورد", ":", (s_name_val, "", "ltr" if is_latin_only else "rtl")],
+                font_size_pt=font_sz_supp,
+                margin_css="0 auto 6px auto",
+            )
+
+        pages_html = []
+        global_page_idx = 0
+
+        for lot in lots:
+            l_name = lot["lot_name"]
+            s_name = lot["supplier_name"] or "........................................"
+            items = lot["items"]
+
+            # تقسيم متوازن للصفحات العمودية A4 لضمان بقاء التوقيعات دائماً مع الجدول في نفس الصفحة
+            if show_prices:
+                if len(items) <= 15:
+                    chunks = [items] if items else [[]]
+                    compact_mode = len(items) > 8
+                else:
+                    chunks = [items[:15]]
+                    rem = items[15:]
+                    while rem:
+                        chunks.append(rem[:18])
+                        rem = rem[18:]
+                    compact_mode = True
+                cell_pad = "2px 3px" if compact_mode else "3px 4px"
+                font_sz = "9pt" if compact_mode else "9.5pt"
+            else:
+                if len(items) <= 18:
+                    chunks = [items] if items else [[]]
+                    compact_mode = len(items) > 12
+                else:
+                    chunks = [items[:16]]
+                    rem = items[16:]
+                    while rem:
+                        chunks.append(rem[:20])
+                        rem = rem[20:]
+                    compact_mode = True
+                cell_pad = "2.5px 4px" if compact_mode else "3.5px 5px"
+                font_sz = "9.5pt" if compact_mode else "10pt"
+
+            lot_title_html = _render_lot_title_html(l_name)
+            supp_title_html = _render_supplier_html(s_name)
+            signatures_html = _make_signatures_html(compact_mode)
+            td_font_css = f"font-family:'Times New Roman', Arial, serif; font-size:{font_sz};"
+
+            for c_idx, chunk in enumerate(chunks):
+                is_last_chunk = (c_idx == len(chunks) - 1)
+
+                if c_idx == 0:
+                    lot_banner = f"""
+                    {gov_header_html}
+                    {period_banner_html}
+                    {lot_title_html}
+                    {supp_title_html}
+                    """
+                else:
+                    cont_line = self._make_excel_bidi_line_table(
+                        [(l_name, "", "rtl"), "—", (f"تابع - صفحة {c_idx + 1}", "color:#475569;", "rtl")],
+                        font_size_pt=10.0,
+                        margin_css="2px auto 4px auto",
+                    )
+                    lot_banner = f'<div style="border-bottom:1px solid #000000; padding-bottom:2px; margin-bottom:4px;">{cont_line}</div>'
+
+                rows_html = ""
+                for it in chunk:
+                    num_disp = f"{int(it['num']):02d}"
+                    qty_val = float(it.get("qty") or 0.0)
+                    qty_str = self._fmt_excel_qty(qty_val) if qty_val > 0 else "-"
+                    qty_color = "#000000" if qty_val > 0 else "#64748B"
+                    qty_weight = "bold" if qty_val > 0 else "normal"
+                    if show_prices:
+                        amt_str = f"{it['amount']:,.2f}" if qty_val > 0 else "-"
+                        rows_html += f"""
+                        <tr>
+                            <td align="center" style="border:1px solid #000000; text-align:center; font-weight:bold; padding:{cell_pad}; white-space:nowrap; {td_font_css}">{amt_str}</td>
+                            <td align="center" style="border:1px solid #000000; text-align:center; font-weight:normal; padding:{cell_pad}; white-space:nowrap; {td_font_css}">{it['price_ttc']:,.2f}</td>
+                            <td align="center" style="border:1px solid #000000; text-align:center; font-weight:{qty_weight}; color:{qty_color}; padding:{cell_pad}; white-space:nowrap; {td_font_css}">{qty_str}</td>
+                            <td align="center" style="border:1px solid #000000; text-align:center; font-weight:normal; padding:{cell_pad}; {td_font_css}">{it['unit']}</td>
+                            <td align="center" style="border:1px solid #000000; text-align:center; font-weight:normal; padding:{cell_pad}; {td_font_css}">{it['name']}</td>
+                            <td align="center" style="border:1px solid #000000; text-align:center; font-weight:bold; padding:{cell_pad}; {td_font_css}">{num_disp}</td>
+                        </tr>
+                        """
+                    else:
+                        rows_html += f"""
+                        <tr>
+                            <td align="center" style="border:1px solid #000000; text-align:center; font-weight:{qty_weight}; color:{qty_color}; padding:{cell_pad}; white-space:nowrap; {td_font_css}">{qty_str}</td>
+                            <td align="center" style="border:1px solid #000000; text-align:center; font-weight:normal; padding:{cell_pad}; {td_font_css}">{it['unit']}</td>
+                            <td align="center" style="border:1px solid #000000; text-align:center; font-weight:normal; padding:{cell_pad}; {td_font_css}">{it['name']}</td>
+                            <td align="center" style="border:1px solid #000000; text-align:center; font-weight:bold; padding:{cell_pad}; {td_font_css}">{num_disp}</td>
+                        </tr>
+                        """
+
+                if not chunk:
+                    col_cnt = 6 if show_prices else 4
+                    rows_html = f'<tr><td colspan="{col_cnt}" style="border:1px solid #000000; text-align:center; padding:12px; {td_font_css}">لا توجد مدخولات مسجلة لهذه الحصة في الفترة المحددة</td></tr>'
+
+                tfoot_html = ""
+                if is_last_chunk and show_prices and items:
+                    tfoot_html = f"""
+                    <tfoot>
+                        <tr style="background:#FFFFFF; font-weight:bold;">
+                            <td align="center" style="border:1px solid #000000; text-align:center; font-weight:bold; padding:3px; white-space:nowrap; {td_font_css}">{lot['total_amount']:,.2f} دج</td>
+                            <td style="border:1px solid #000000; text-align:center; {td_font_css}">-</td>
+                            <td align="center" style="border:1px solid #000000; text-align:center; font-weight:bold; padding:3px; {td_font_css}">{self._fmt_excel_qty(lot['total_qty'])}</td>
+                            <td colspan="3" align="center" style="border:1px solid #000000; text-align:center; font-weight:bold; padding:3px; {td_font_css}">المجمـــــــــــوع</td>
+                        </tr>
+                    </tfoot>
+                    """
+
+                pb_sep = '<div style="page-break-before: always;"></div>\n' if global_page_idx > 0 else ''
+                pages_html.append(f"""
+                {pb_sep}
+                <div class="lot-page" style="margin:0; padding:0; box-sizing:border-box;">
+                    {lot_banner}
+                    <table class="data-table" width="100%" border="1" cellspacing="0" cellpadding="2" style="width:100%; border-collapse:collapse; border:1px solid #000000; font-size:{font_sz}; font-family:'Times New Roman', Arial, serif;">
+                        {thead_html}
+                        <tbody>
+                            {rows_html}
+                        </tbody>
+                        {tfoot_html}
+                    </table>
+                    {signatures_html if is_last_chunk else ''}
+                </div>
+                """)
+                global_page_idx += 1
+
+        content = "\n".join(pages_html) if pages_html else '<div style="text-align:center; padding:30px; font-weight:bold;">لا توجد بيانات مطابقة للفلتر المحدد</div>'
+        return f"""<!DOCTYPE html>
+<html dir="rtl" lang="ar">
+<head>
+<meta charset="utf-8">
+<title>وضعية المدخولات للفترة من {s_disp} إلى {e_disp}</title>
+<style>
+    @page {{
+        size: A4 portrait;
+        margin: 8mm 10mm;
+    }}
+    body {{
+        font-family: 'Times New Roman', Arial, serif;
+        direction: rtl;
+        margin: 1mm 4mm;
+        padding: 0;
+        color: #000000;
+        font-size: 10pt;
+    }}
+    table.data-table {{
+        width: 100%;
+        border-collapse: collapse;
+        border: 1px solid #000000;
+        font-family: 'Times New Roman', Arial, serif;
+    }}
+    table.data-table th, table.data-table td {{
+        border: 1px solid #000000;
+        font-family: 'Times New Roman', Arial, serif;
+    }}
+</style>
+</head>
+<body>
+{content}
+</body>
+</html>"""
+
+    def export_income_by_lot_supplier_excel(
+        self,
+        save_path: str,
+        start_date: str,
+        end_date: str,
+        lot_key: str = "ALL",
+        supplier_filter: str = "ALL",
+        hide_zero: bool = False,
+        show_prices: bool = False,
+    ) -> str:
+        """
+        تصدير وضعية المدخولات للفترة (من .. إلى غاية ..) حسب الموردين والحصة
+        إلى ملف Excel (.xlsx) مطابق لتصميم ورقة Feuil1 الرسمية.
+        """
+        import os
+        import sys
+        from openpyxl.worksheet.pagebreak import Break
+
+        data = self.stock_svc.get_income_situation_by_lot_supplier(
+            start_date=start_date,
+            end_date=end_date,
+            lot_key=lot_key,
+            supplier_filter=supplier_filter,
+            residence_id=self.residence_id,
+            hide_zero=hide_zero,
+        )
+        lots = data.get("lots", [])
+        res_name = data.get("residence_name") or self.get_residence_name_ar()
+        dir_name = self.get_directorate_name_ar()
+        onou_name = self.db.get_setting("onou_name", "الديوان الوطني للخدمات الجامعية")
+
+        s_disp = self._format_display_date(data["start_date"])
+        e_disp = self._format_display_date(data["end_date"])
+
+        # البحث عن شعار الديوان لتضمينه في ملف Excel في الأعلى يساراً مثل النموذج الرسمي
+        base_dir = os.path.dirname(os.path.abspath(sys.executable)) if getattr(sys, "frozen", False) else os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        logo_file = None
+        for cand in (
+            os.path.join(base_dir, "assets", "onou_logo.png"),
+            os.path.join(base_dir, "assets", "onou_logo_report.png"),
+        ):
+            if os.path.exists(cand):
+                logo_file = cand
+                break
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Feuil1"
+        ws.sheet_view.rightToLeft = True
+        ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
+        ws.page_setup.paperSize = ws.PAPERSIZE_A4
+        ws.page_setup.scale = 90
+
+        font_hdr_center = Font(name="Calibri", size=15, bold=True, color="000000")
+        font_hdr_right = Font(name="Calibri", size=14, bold=True, color="000000")
+        font_title = Font(name="Calibri", size=15, bold=True, color="000000")
+        font_lot = Font(name="Calibri", size=15, bold=True, color="000000")
+        font_supp = Font(name="Calibri", size=14, bold=True, color="000000")
+        font_th = Font(name="Calibri", size=14, bold=True, color="000000")
+        font_num = Font(name="Times New Roman", size=14, bold=True, color="000000")
+        font_td = Font(name="Calibri", size=13, bold=False, color="000000")
+        font_qty = Font(name="Calibri", size=13, bold=True, color="000000")
+        font_sig = Font(name="Calibri", size=14, bold=True, underline="single", color="000000")
+
+        thin_border = Border(
+            left=Side(style="thin", color="000000"),
+            right=Side(style="thin", color="000000"),
+            top=Side(style="thin", color="000000"),
+            bottom=Side(style="thin", color="000000"),
+        )
+
+        last_col = "H" if show_prices else "F"
+        last_col_idx = 8 if show_prices else 6
+
+        row_idx = 1
+        for lot_idx, lot in enumerate(lots):
+            if lot_idx > 0:
+                ws.row_breaks.append(Break(id=row_idx - 1))
+
+            # الصف 1 و 2: الجمهورية والوزارة متمركزة بعرض الورقة مثل ورقة Feuil1
+            for top_center_line in (
+                "الجمهورية الجزائرية الديمقراطية الشعبية",
+                "وزارة التعليم العالي والبحث العلمي",
+            ):
+                ws.merge_cells(f"A{row_idx}:{last_col}{row_idx}")
+                ws[f"A{row_idx}"] = top_center_line
+                ws[f"A{row_idx}"].font = font_hdr_center
+                ws[f"A{row_idx}"].alignment = Alignment(horizontal="center", vertical="center")
+                ws.row_dimensions[row_idx].height = 22
+                row_idx += 1
+
+            logo_anchor_row = row_idx
+            # الصفوف 3..5: الديوان والمديرية والإقامة يميناً، والشعار يساراً (عمود E/F أو G/H)
+            for hdr_line in (onou_name, dir_name, res_name):
+                ws.merge_cells(f"A{row_idx}:D{row_idx}")
+                ws[f"A{row_idx}"] = hdr_line
+                ws[f"A{row_idx}"].font = font_hdr_right
+                ws[f"A{row_idx}"].alignment = Alignment(horizontal="right", vertical="center")
+                ws.row_dimensions[row_idx].height = 21
+                row_idx += 1
+
+            if logo_file:
+                try:
+                    from openpyxl.drawing.image import Image as XLImage
+                    xl_img = XLImage(logo_file)
+                    xl_img.width = 88
+                    xl_img.height = 88
+                    logo_col_letter = "G" if show_prices else "E"
+                    ws.add_image(xl_img, f"{logo_col_letter}{logo_anchor_row}")
+                except Exception:
+                    pass
+
+            row_idx += 2  # سطران فاصلان (الصفان 6 و 7) مثل النموذج الرسمي
+
+            ws.merge_cells(f"A{row_idx}:{last_col}{row_idx}")
+            ws[f"A{row_idx}"] = f"وضعية المدخولات للفترة من : {s_disp}  إلى غاية : {e_disp}"
+            ws[f"A{row_idx}"].font = font_title
+            ws[f"A{row_idx}"].alignment = Alignment(horizontal="center", vertical="center")
+            ws.row_dimensions[row_idx].height = 22
+            row_idx += 1
+
+            ws.merge_cells(f"A{row_idx}:{last_col}{row_idx}")
+            ws[f"A{row_idx}"] = lot["lot_name"]
+            ws[f"A{row_idx}"].font = font_lot
+            ws[f"A{row_idx}"].alignment = Alignment(horizontal="center", vertical="center")
+            ws.row_dimensions[row_idx].height = 22
+            row_idx += 2  # صف فاصل قبل المورد مثل ورقة Excel
+
+            ws.merge_cells(f"A{row_idx}:{last_col}{row_idx}")
+            supp_disp = lot["supplier_name"] or "........................................"
+            ws[f"A{row_idx}"] = f"المورد: {supp_disp}"
+            ws[f"A{row_idx}"].font = font_supp
+            ws[f"A{row_idx}"].alignment = Alignment(horizontal="center", vertical="center")
+            ws.row_dimensions[row_idx].height = 22
+            row_idx += 3  # سطران فاصلان قبل رأس الجدول مثل ورقة Excel (الصف 14)
+
+            # ترويسة الجدول بخلفية بيضاء نظيفة مثل Feuil1
+            ws.cell(row_idx, 1, "الرقم")
+            ws.merge_cells(f"B{row_idx}:D{row_idx}")
+            ws.cell(row_idx, 2, "التعيين")
+            ws.cell(row_idx, 5, "الوحدة")
+            ws.cell(row_idx, 6, "الكمية")
+            if show_prices:
+                ws.cell(row_idx, 7, "السعر TTC")
+                ws.cell(row_idx, 8, "المبلغ دج")
+
+            for c in range(1, last_col_idx + 1):
+                cell = ws.cell(row_idx, c)
+                cell.font = font_th
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+                cell.border = thin_border
+            ws.row_dimensions[row_idx].height = 24
+            row_idx += 1
+
+            for it in lot["items"]:
+                c_num = ws.cell(row_idx, 1, int(it["num"]))
+                c_num.font = font_num
+                c_num.number_format = "00"
+                c_num.alignment = Alignment(horizontal="center", vertical="center")
+                c_num.border = thin_border
+
+                ws.merge_cells(f"B{row_idx}:D{row_idx}")
+                c_name = ws.cell(row_idx, 2, it["name"])
+                c_name.font = font_td
+                c_name.alignment = Alignment(horizontal="center", vertical="center")
+                for mc in range(2, 5):
+                    ws.cell(row_idx, mc).border = thin_border
+
+                c_unit = ws.cell(row_idx, 5, it["unit"])
+                c_unit.font = font_td
+                c_unit.alignment = Alignment(horizontal="center", vertical="center")
+                c_unit.border = thin_border
+
+                q_val = float(it.get("qty") or 0.0)
+                c_qty = ws.cell(row_idx, 6, q_val if q_val > 0 else 0)
+                c_qty.font = font_qty if q_val > 0 else font_td
+                c_qty.alignment = Alignment(horizontal="center", vertical="center")
+                c_qty.number_format = '#,##0.##;;"-"'
+                c_qty.border = thin_border
+
+                if show_prices:
+                    c_p = ws.cell(row_idx, 7, it["price_ttc"])
+                    c_p.font = font_td
+                    c_p.number_format = "#,##0.00"
+                    c_p.alignment = Alignment(horizontal="center", vertical="center")
+                    c_p.border = thin_border
+
+                    c_a = ws.cell(row_idx, 8, it["amount"])
+                    c_a.font = font_qty
+                    c_a.number_format = "#,##0.00"
+                    c_a.alignment = Alignment(horizontal="center", vertical="center")
+                    c_a.border = thin_border
+
+                ws.row_dimensions[row_idx].height = 21
+                row_idx += 1
+
+            if show_prices and lot["items"]:
+                ws.merge_cells(f"A{row_idx}:E{row_idx}")
+                ws.cell(row_idx, 1, "المجمــــــــــــــــــــــــوع").alignment = Alignment(horizontal="center", vertical="center")
+                c_tq = ws.cell(row_idx, 6, lot["total_qty"])
+                c_tq.number_format = "#,##0.##"
+                c_tq.alignment = Alignment(horizontal="center", vertical="center")
+                ws.cell(row_idx, 7, "-").alignment = Alignment(horizontal="center", vertical="center")
+                c_ta = ws.cell(row_idx, 8, lot["total_amount"])
+                c_ta.number_format = "#,##0.00"
+                c_ta.alignment = Alignment(horizontal="center", vertical="center")
+                for c in range(1, last_col_idx + 1):
+                    cell = ws.cell(row_idx, c)
+                    cell.font = font_th
+                    cell.border = thin_border
+                row_idx += 1
+
+            row_idx += 2
+            ws.cell(row_idx, 1, "المخزن").font = font_sig
+            ws.cell(row_idx, 1).alignment = Alignment(horizontal="center", vertical="center")
+            ws.cell(row_idx, 3, "رئيس مصلحة الإطعام").font = font_sig
+            ws.cell(row_idx, 3).alignment = Alignment(horizontal="center", vertical="center")
+            sig_dir_col = 8 if show_prices else 6
+            ws.cell(row_idx, sig_dir_col, "مدير الإقامة").font = font_sig
+            ws.cell(row_idx, sig_dir_col).alignment = Alignment(horizontal="center", vertical="center")
+            row_idx += 4
+
+        ws.column_dimensions["A"].width = 7.5
+        ws.column_dimensions["B"].width = 30.5
+        ws.column_dimensions["C"].width = 10.5
+        ws.column_dimensions["D"].width = 17.5
+        ws.column_dimensions["E"].width = 10.5
+        ws.column_dimensions["F"].width = 20.5
+        if show_prices:
+            ws.column_dimensions["G"].width = 15
+            ws.column_dimensions["H"].width = 18
 
         wb.save(save_path)
         return save_path

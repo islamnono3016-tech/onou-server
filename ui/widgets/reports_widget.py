@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame,
     QPushButton, QDateEdit, QMessageBox, QTextBrowser, QFileDialog,
     QTabWidget, QComboBox, QSpinBox, QCheckBox, QLineEdit,
-    QToolButton, QCalendarWidget, QDialog
+    QToolButton, QCalendarWidget, QDialog, QFormLayout, QDialogButtonBox
 )
 from PyQt6.QtCore import Qt, QDate, QTimer, QEvent, QObject, pyqtSignal, QPoint
 from PyQt6.QtGui import QTextDocument
@@ -315,6 +315,12 @@ class ReportsWidget(QWidget):
         self.init_situation_tab(self.tab_situation)
         self.tabs.addTab(self.tab_situation, "8. وضعية الحصص الثلاثية والموردين 🏢")
 
+        # تبويب 9: وضعية المدخولات للفترة (من .. إلى غاية ..) حسب الموردين والحصة
+        self.tab_entries_lot = QWidget()
+        self.init_entries_by_lot_tab(self.tab_entries_lot)
+        self.tabs.addTab(self.tab_entries_lot, "9. وضعية المدخولات حسب المورد والحصة 📥")
+
+        self.tabs.setUsesScrollButtons(True)
         layout.addWidget(self.tabs)
 
         self.tabs.currentChanged.connect(self.on_tab_changed)
@@ -1294,6 +1300,291 @@ class ReportsWidget(QWidget):
         elif idx == 5: self.generate_meals_preview()
         elif idx == 6: self.generate_stock_card_preview()
         elif idx == 7: self.on_situation_period_changed()
+        elif idx == 8: self.refresh_entries_by_lot_filters()
+
+    # -------------------------------------------------------------
+    # 9. وضعية المدخولات للفترة (من .. إلى غاية ..) حسب الموردين والحصة
+    # -------------------------------------------------------------
+    def init_entries_by_lot_tab(self, parent):
+        l = QVBoxLayout(parent)
+        l.setSpacing(8)
+
+        bar = QFrame()
+        bar.setProperty("class", "content-panel")
+        bar_layout = QVBoxLayout(bar)
+        bar_layout.setContentsMargins(14, 10, 14, 10)
+        bar_layout.setSpacing(8)
+
+        today = TimeService.current_qdate() if TimeService else QDate.currentDate()
+        first_of_month = QDate(today.year(), today.month(), 1)
+
+        # الصف الأول: تحديد الفترة الزمنية (من - إلى غاية) والخيارات
+        row_period = QHBoxLayout()
+        row_period.setSpacing(10)
+
+        lbl_from = QLabel("الفترة من:")
+        lbl_from.setStyleSheet("font-weight: bold; color: #2DD4BF; font-size: 13px;")
+        self.dt_ent_from = SmartDateBox(first_of_month)
+        self.dt_ent_from.setFixedWidth(138)
+        self.dt_ent_from.dateChanged.connect(self.generate_entries_by_lot_preview)
+        self.dt_ent_from.lineEdit().returnPressed.connect(self.generate_entries_by_lot_preview)
+
+        lbl_to = QLabel("إلى غاية:")
+        lbl_to.setStyleSheet("font-weight: bold; color: #2DD4BF; font-size: 13px;")
+        self.dt_ent_to = SmartDateBox(today)
+        self.dt_ent_to.setFixedWidth(138)
+        self.dt_ent_to.dateChanged.connect(self.generate_entries_by_lot_preview)
+        self.dt_ent_to.lineEdit().returnPressed.connect(self.generate_entries_by_lot_preview)
+
+        btn_cur_month = QPushButton("الشهر الحالي")
+        btn_cur_month.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_cur_month.setStyleSheet("background-color: #1E293B; border: 1px solid #475569; color: #E2E8F0; font-size: 11px; font-weight: bold; border-radius: 5px; padding: 4px 10px;")
+        btn_cur_month.clicked.connect(self._set_entries_current_month)
+
+        btn_full_season = QPushButton("من 01 سبتمبر")
+        btn_full_season.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_full_season.setStyleSheet("background-color: #1E293B; border: 1px solid #475569; color: #E2E8F0; font-size: 11px; font-weight: bold; border-radius: 5px; padding: 4px 10px;")
+        btn_full_season.clicked.connect(self._set_entries_from_sept)
+
+        self.chk_ent_hide_zero = QCheckBox("إخفاء المواد (0)")
+        self.chk_ent_hide_zero.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.chk_ent_hide_zero.toggled.connect(self.generate_entries_by_lot_preview)
+
+        self.chk_ent_show_prices = QCheckBox("إظهار السعر والمبلغ")
+        self.chk_ent_show_prices.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.chk_ent_show_prices.toggled.connect(self.generate_entries_by_lot_preview)
+
+        row_period.addWidget(lbl_from)
+        row_period.addWidget(self.dt_ent_from)
+        row_period.addWidget(lbl_to)
+        row_period.addWidget(self.dt_ent_to)
+        row_period.addWidget(btn_cur_month)
+        row_period.addWidget(btn_full_season)
+        row_period.addStretch()
+        row_period.addWidget(self.chk_ent_hide_zero)
+        row_period.addWidget(self.chk_ent_show_prices)
+        bar_layout.addLayout(row_period)
+
+        bar_layout.addWidget(self._create_separator())
+
+        # الصف الثاني: اختيار الحصة والمورد + تعديل الموردين
+        row_filters = QHBoxLayout()
+        row_filters.setSpacing(10)
+
+        lbl_lot = QLabel("الحصة:")
+        lbl_lot.setStyleSheet("font-weight: bold; color: #CBD5E1; font-size: 13px;")
+        self.cmb_ent_lot = QComboBox()
+        self.cmb_ent_lot.setMinimumWidth(260)
+        self.cmb_ent_lot.view().setMinimumWidth(380)
+        self.cmb_ent_lot.currentIndexChanged.connect(self.on_entries_lot_changed)
+
+        lbl_supp = QLabel("المورد:")
+        lbl_supp.setStyleSheet("font-weight: bold; color: #CBD5E1; font-size: 13px;")
+        self.cmb_ent_supplier = QComboBox()
+        self.cmb_ent_supplier.setMinimumWidth(260)
+        self.cmb_ent_supplier.view().setMinimumWidth(420)
+        self.cmb_ent_supplier.currentIndexChanged.connect(self.on_entries_supplier_changed)
+
+        btn_edit_supp = QPushButton("✏️ تعديل أسماء الموردين")
+        btn_edit_supp.setMinimumHeight(32)
+        btn_edit_supp.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_edit_supp.setStyleSheet("background-color: #334155; border: 1.5px solid #475569; color: #F8FAFC; font-weight: bold; border-radius: 6px; padding: 4px 12px;")
+        btn_edit_supp.clicked.connect(self.open_lot_suppliers_dialog)
+
+        row_filters.addWidget(lbl_lot)
+        row_filters.addWidget(self.cmb_ent_lot, stretch=1)
+        row_filters.addWidget(lbl_supp)
+        row_filters.addWidget(self.cmb_ent_supplier, stretch=1)
+        row_filters.addWidget(btn_edit_supp)
+        bar_layout.addLayout(row_filters)
+
+        bar_layout.addWidget(self._create_separator())
+
+        # الصف الثالث: أزرار المعاينة والطباعة والتصدير
+        row_actions, _, _, _, _ = self._create_action_buttons(
+            refresh_slot=self.generate_entries_by_lot_preview,
+            html_slot=self.export_html,
+            excel_slot=self.export_entries_by_lot_excel,
+            print_slot=self.print_current,
+            print_text="طباعة وضعية المدخولات 🖨️"
+        )
+        bar_layout.addLayout(row_actions)
+        l.addWidget(bar)
+
+        self.browser_entries_lot = QTextBrowser()
+        self.browser_entries_lot.setStyleSheet("background: #FFFFFF; border: 1px solid #CBD5E1; border-radius: 6px;")
+        attach_smooth_scroll(self.browser_entries_lot)
+        l.addWidget(self.browser_entries_lot)
+
+        self.refresh_entries_by_lot_filters(generate_preview=False)
+
+    def _set_entries_current_month(self):
+        today = TimeService.current_qdate() if TimeService else QDate.currentDate()
+        first_d = QDate(today.year(), today.month(), 1)
+        self.dt_ent_from.setDate(first_d)
+        self.dt_ent_to.setDate(today)
+
+    def _set_entries_from_sept(self):
+        today = TimeService.current_qdate() if TimeService else QDate.currentDate()
+        sept_yr = today.year() if today.month() >= 9 else (today.year() - 1)
+        self.dt_ent_from.setDate(QDate(sept_yr, 9, 1))
+        self.dt_ent_to.setDate(today)
+
+    def refresh_entries_by_lot_filters(self, generate_preview: bool = True):
+        if not hasattr(self, "cmb_ent_lot"):
+            return
+        s_date = self.dt_ent_from.date().toString("yyyy-MM-dd")
+        e_date = self.dt_ent_to.date().toString("yyyy-MM-dd")
+        data = self.report_gen.stock_svc.get_income_situation_by_lot_supplier(
+            start_date=s_date,
+            end_date=e_date,
+            residence_id=self.report_gen.residence_id,
+        )
+
+        curr_lot = self.cmb_ent_lot.currentData() or "ALL"
+        curr_supp = self.cmb_ent_supplier.currentData() or "ALL"
+
+        self.cmb_ent_lot.blockSignals(True)
+        self.cmb_ent_lot.clear()
+        self.cmb_ent_lot.addItem("جميع الحصص (شامل - صفحة لكل حصة)", "ALL")
+        lot_idx = 0
+        for idx, lm in enumerate(data.get("lots_meta", []), start=1):
+            label = lm["lot_name"]
+            if lm["supplier_name"]:
+                label = f"{lm['short_name']}  —  ({lm['supplier_name']})"
+            self.cmb_ent_lot.addItem(label, lm["key"])
+            if lm["key"] == curr_lot:
+                lot_idx = idx
+        self.cmb_ent_lot.setCurrentIndex(lot_idx)
+        self.cmb_ent_lot.blockSignals(False)
+
+        self.cmb_ent_supplier.blockSignals(True)
+        self.cmb_ent_supplier.clear()
+        self.cmb_ent_supplier.addItem("جميع الموردين (حسب كل حصة)", "ALL")
+        supp_idx = 0
+        for idx, s_name in enumerate(data.get("distinct_suppliers", []), start=1):
+            self.cmb_ent_supplier.addItem(s_name, s_name)
+            if s_name == curr_supp:
+                supp_idx = idx
+        self.cmb_ent_supplier.setCurrentIndex(supp_idx)
+        self.cmb_ent_supplier.blockSignals(False)
+
+        if generate_preview:
+            self.generate_entries_by_lot_preview()
+
+    def on_entries_lot_changed(self):
+        lot_key = self.cmb_ent_lot.currentData() or "ALL"
+        if lot_key != "ALL" and hasattr(self, "cmb_ent_supplier"):
+            # منع التعارض إذا كان المورد المحدد مسبقاً لا يتبع لهذه الحصة
+            supp_map = self.report_gen.stock_svc.get_lot_suppliers_config(self.report_gen.residence_id)
+            lot_supp = (supp_map.get(lot_key) or "").strip()
+            curr_supp = self.cmb_ent_supplier.currentData() or "ALL"
+            if curr_supp != "ALL" and curr_supp != lot_supp:
+                self.cmb_ent_supplier.blockSignals(True)
+                self.cmb_ent_supplier.setCurrentIndex(0)
+                self.cmb_ent_supplier.blockSignals(False)
+        self.generate_entries_by_lot_preview()
+
+    def on_entries_supplier_changed(self):
+        supp_val = self.cmb_ent_supplier.currentData() or "ALL"
+        if supp_val != "ALL" and hasattr(self, "cmb_ent_lot"):
+            supp_map = self.report_gen.stock_svc.get_lot_suppliers_config(self.report_gen.residence_id)
+            curr_lot = self.cmb_ent_lot.currentData() or "ALL"
+            if curr_lot != "ALL" and (supp_map.get(curr_lot) or "").strip() != supp_val:
+                self.cmb_ent_lot.blockSignals(True)
+                self.cmb_ent_lot.setCurrentIndex(0)
+                self.cmb_ent_lot.blockSignals(False)
+        self.generate_entries_by_lot_preview()
+
+    def generate_entries_by_lot_preview(self):
+        if not hasattr(self, "browser_entries_lot"):
+            return
+        s_date = self.dt_ent_from.date().toString("yyyy-MM-dd")
+        e_date = self.dt_ent_to.date().toString("yyyy-MM-dd")
+        lot_key = self.cmb_ent_lot.currentData() or "ALL"
+        supp_val = self.cmb_ent_supplier.currentData() or "ALL"
+        hide_zero = self.chk_ent_hide_zero.isChecked()
+        show_prices = self.chk_ent_show_prices.isChecked()
+
+        self.current_html = self.report_gen.generate_income_by_lot_supplier_html(
+            start_date=s_date,
+            end_date=e_date,
+            lot_key=lot_key,
+            supplier_filter=supp_val,
+            hide_zero=hide_zero,
+            show_prices=show_prices,
+        )
+        self.browser_entries_lot.setHtml(self.current_html)
+
+    def export_entries_by_lot_excel(self):
+        s_date = self.dt_ent_from.date().toString("yyyy-MM-dd")
+        e_date = self.dt_ent_to.date().toString("yyyy-MM-dd")
+        lot_key = self.cmb_ent_lot.currentData() or "ALL"
+        supp_val = self.cmb_ent_supplier.currentData() or "ALL"
+        hide_zero = self.chk_ent_hide_zero.isChecked()
+        show_prices = self.chk_ent_show_prices.isChecked()
+
+        default_name = f"وضعية_المدخولات_من_{s_date}_إلى_{e_date}.xlsx"
+        path, _ = QFileDialog.getSaveFileName(self, "تصدير وضعية المدخولات إلى Excel", default_name, "Excel Files (*.xlsx)")
+        if not path:
+            return
+        try:
+            self.report_gen.export_income_by_lot_supplier_excel(
+                save_path=path,
+                start_date=s_date,
+                end_date=e_date,
+                lot_key=lot_key,
+                supplier_filter=supp_val,
+                hide_zero=hide_zero,
+                show_prices=show_prices,
+            )
+            QMessageBox.information(self, "نجاح", f"تم تصدير وضعية المدخولات بنجاح إلى:\n{path}")
+        except Exception as e:
+            QMessageBox.critical(self, "خطأ", f"تعذر تصدير الملف:\n{e}")
+
+    def open_lot_suppliers_dialog(self):
+        """نافذة تعديل وحفظ أسماء الموردين لكل حصة للإقامة النشطة"""
+        r_id = self.report_gen.residence_id
+        res_name = self.report_gen.get_residence_name_ar()
+        curr_map = self.report_gen.stock_svc.get_lot_suppliers_config(r_id)
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("تعديل أسماء الموردين حسب الحصة")
+        dlg.setMinimumWidth(620)
+        dlg.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+
+        v_lay = QVBoxLayout(dlg)
+        v_lay.setContentsMargins(16, 14, 16, 14)
+        v_lay.setSpacing(10)
+
+        lbl_info = QLabel(f"🏢 تخصيص أسماء الموردين المعتمدة لـ: <b>{res_name}</b>")
+        lbl_info.setStyleSheet("color: #0EA5E9; font-size: 13px; padding: 6px; border-radius: 5px; background: rgba(14,165,233,0.1);")
+        v_lay.addWidget(lbl_info)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        inputs = {}
+        for lot_def in self.report_gen.stock_svc.EXCEL_INCOME_LOTS:
+            l_key = lot_def["key"]
+            l_label = lot_def["short_name"]
+            txt = QLineEdit(curr_map.get(l_key, lot_def["default_supplier"]))
+            txt.setPlaceholderText("أدخل اسم المورد (مثال: اسم المخبزة / المورد المتعاقد)")
+            inputs[l_key] = txt
+            form.addRow(f"{l_label}:", txt)
+        v_lay.addLayout(form)
+
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        btns.button(QDialogButtonBox.StandardButton.Save).setText("حفظ التغييرات ✔")
+        btns.button(QDialogButtonBox.StandardButton.Cancel).setText("إلغاء")
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        v_lay.addWidget(btns)
+
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            new_map = {k: w.text().strip() for k, w in inputs.items()}
+            self.report_gen.stock_svc.save_lot_suppliers_config(new_map, r_id)
+            self.refresh_entries_by_lot_filters(generate_preview=True)
+            QMessageBox.information(self, "تم الحفظ", "تم حفظ أسماء الموردين بنجاح وتحديث المعاينة.")
 
     def set_directorate_mode(self, is_directorate: bool):
         """ضبط وضع المديرية أو الإقامة لشريط اختيار الإقامة"""
@@ -1364,9 +1655,9 @@ class ReportsWidget(QWidget):
     def print_current(self):
         from core.print_helper import print_html_report
         idx = self.tabs.currentIndex()
-        # تبويب 6 (بطاقة متابعة الوجبات الغذائية): بطاقة شهرية عمودية تطبع بالوضع العمودي Portrait
-        is_landscape = (idx != 5)
-        title = self.tabs.tabText(idx).replace("📄", "").replace("📊", "").replace("🍽️", "").replace("📈", "").replace("📋", "").replace("🔍", "").replace("📦", "").replace("🚚", "").replace("🍲", "").replace("📑", "").replace("🏢", "").strip()
+        # تبويب 6 (بطاقة متابعة الوجبات) وتبويب 9 (وضعية المدخولات حسب المورد والحصة): تطبع بالوضع العمودي Portrait
+        is_landscape = (idx not in (5, 8))
+        title = self.tabs.tabText(idx).replace("📄", "").replace("📊", "").replace("🍽️", "").replace("📈", "").replace("📋", "").replace("🔍", "").replace("📦", "").replace("🚚", "").replace("🍲", "").replace("📑", "").replace("🏢", "").replace("📥", "").strip()
         print_html_report(self, self.current_html, is_landscape=is_landscape, job_title=title, direct_print=False)
 
     def export_html(self):

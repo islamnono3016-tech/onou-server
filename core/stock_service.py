@@ -3365,3 +3365,380 @@ class StockService:
                 conn.executemany("UPDATE articles SET current_stock = ? WHERE id = ?", [(b[3], b[1]) for b in batch_updates])
 
             conn.commit()
+
+    # -------------------------------------------------------------
+    # وضعية المدخولات حسب الموردين والحصة (نموذج ملف Excel الرسمي)
+    # -------------------------------------------------------------
+    EXCEL_INCOME_LOTS = [
+        {
+            "key": "dairy",
+            "lot_name": "حصة : الحليب ومشتقاته",
+            "short_name": "الحليب ومشتقاته",
+            "default_supplier": "GROUP LAIT GIPLAIL",
+            "category_ids": [4],
+            "items": [
+                (1, "رايب 1 ل", "لتر", [76]),
+                (2, "جبن دائب", "كلغ", [77]),
+                (3, "لبن 1 ل", "لتر", [78]),
+                (4, "ياغورت بالفواكه 100 غ", "علبة", [79]),
+                (5, "ياغورت معطر 100 غ", "علبة", [80]),
+                (6, "جبن صلب لتبشير", "كلغ", [81]),
+                (7, "حلوى قشدية 100 غ", "علبة", [82]),
+                (8, "جبن علبة 16 قطعة", "علبة", [83]),
+                (9, "حليب مبستر 1ل", "لتر", [84, 120]),
+            ],
+        },
+        {
+            "key": "produce",
+            "lot_name": "حصة : الخضر والفواكه",
+            "short_name": "الخضر والفواكه",
+            "default_supplier": "الشركة الجزائرية لضبط المنتوجات الفلاحية SARPA",
+            "category_ids": [2],
+            "items": [
+                (1, "جزر", "كلغ", [5]),
+                (2, "قنبيط", "كلغ", [128, 6]),
+                (3, "جريوات", "كلغ", [7]),
+                (4, "خوخ", "كلغ", [8]),
+                (5, "فلفل حلو وفلفل حار", "كلغ", [9]),
+                (6, "بطاطا", "كلغ", [10]),
+                (7, "تفاح", "كلغ", [11]),
+                (8, "ايجاص", "كلغ", [12]),
+                (9, "برقوق (عين بقرة)", "كلغ", [13]),
+                (10, "عنب", "كلغ", [14]),
+                (11, "طماطم", "كلغ", [15]),
+                (12, "مشماش", "كلغ", [16]),
+                (13, "ليمون", "كلغ", [17]),
+                (14, "بادنجان", "كلغ", [18]),
+                (15, "تمر", "كلغ", [19]),
+                (16, "موز (بنان)", "كلغ", [20]),
+                (17, "شمندر بدون اوراق", "كلغ", [21]),
+                (18, "كرنب", "كلغ", [22]),
+                (19, "خيار", "كلغ", [23]),
+                (20, "ثوم", "كلغ", [24]),
+                (21, "بسباس", "كلغ", [25]),
+                (22, "فصوليا خضراء", "كلغ", [26]),
+                (23, "برتقال موسمي", "كلغ", [27]),
+                (24, "كيمنتين", "كلغ", [129, 28]),
+                (25, "خس", "كلغ", [29]),
+                (26, "اعشاب عطرية - نعناع، كسبرة، معدنوس، رند", "حزمة", [30]),
+                (27, "برقوق", "كلغ", [31]),
+                (28, "فرولة", "كلغ", [32]),
+                (29, "بصل", "كلغ", [33]),
+            ],
+        },
+        {
+            "key": "groceries",
+            "lot_name": "حصة : المواد الغذائية",
+            "short_name": "المواد الغذائية",
+            "default_supplier": "المؤسسة العمومية الاقتصادية لتوزيع وتعبئة المواد الغذائية EPE/DECOPA/SPA",
+            "category_ids": [3, 6],
+            "items": [
+                (1, "قهوة معلبة كلغ", "كلغ", [34]),
+                (2, "حليب غبرة كلغ", "كلغ", [35, 114]),
+                (3, "سكر مبلور كلغ", "كلغ", [36]),
+                (4, "زيت المائدة 5 لتر", "لتر", [39]),
+                (5, "سميد كلغ", "كلغ", [40]),
+                (6, "فرينة", "كلغ", [41]),
+                (7, "ارز مفور", "كلغ", [42, 121]),
+                (8, "لوبياء بيضاء", "كلغ", [43, 122]),
+                (9, "عدس", "كلغ", [44]),
+                (10, "حمص رقم 12", "كلغ", [45, 123]),
+                (11, "كسكسي", "كلغ", [46]),
+                (12, "عجائن غذائية كلغ", "كلغ", [47]),
+                (13, "شخشوخة", "كلغ", [48]),
+                (14, "فريك", "كلغ", [49]),
+                (15, "شيكولا بودر", "كلغ", [37]),
+                (16, "طون 65غ علبة", "علبة", [50]),
+                (17, "مشماش جاف", "كلغ", [51]),
+                (18, "ماء 0,50 ل", "قارورة", [52]),
+                (19, "توابل كلغ", "كلغ", [53]),
+                (20, "بطاطا مجمدة كلغ", "كلغ", [54]),
+                (21, "جلبانة مجمدة كلغ", "كلغ", [55]),
+                (22, "مربى كلغ", "كلغ", [38]),
+                (23, "ذرة معلبة كلغ", "كلغ", [56]),
+                (24, "طماطم 4/4 تركيز 28 %", "كلغ", [57]),
+                (25, "ملح المائدة باليود كلغ", "كلغ", [58]),
+                (26, "سردين معلب 120غ", "كلغ", [59]),
+                (27, "زيتون مائدة كلغ", "كلغ", [60]),
+                (28, "جامبو وحدة", "وحدة", [61]),
+                (29, "عين البقرة جافة كلغ", "كلغ", [62]),
+                (30, "عنب مجفف (زبيب) كلغ", "كلغ", [63]),
+                (31, "زيتون بدون علف كلغ", "كلغ", [64]),
+                (32, "مسحوق بطاطا", "كلغ", [65]),
+                (33, "ديول 10 ورق علبة", "علبة", [66]),
+                (34, "عصير الفواكه 20 سل", "وحدة", [67]),
+                (35, "مرغرين نباتية 500 غ", "علبة", [68]),
+                (36, "خل 75 سل", "قارورة", [69]),
+                (37, "مطارد خردل 1 ل", "قارورة", [70]),
+                (38, "ماء الزهر 1 ل", "قارورة", [71]),
+                (39, "سمن كلغ", "كلغ", [72]),
+                (40, "فطر معلب", "علبة", [73]),
+                (41, "ورق اليمنيوم 200 م", "علبة", [74]),
+                (42, "ورق غذائي شفاف 200م", "علبة", [75]),
+            ],
+        },
+        {
+            "key": "red_meat",
+            "lot_name": "حصة : اللحوم الحمراء الطازجة",
+            "short_name": "اللحوم الحمراء الطازجة",
+            "default_supplier": "الجزائرية للحوم الحمراء EPE/ALVIAR",
+            "category_ids": [],
+            "items": [
+                (1, "لحم العجل الطازج", "كلغ", [1]),
+                (2, "لحم الخروف الطازج", "كلغ", [2]),
+            ],
+        },
+        {
+            "key": "white_meat",
+            "lot_name": "حصة : اللحوم البيضاء",
+            "short_name": "اللحوم البيضاء",
+            "default_supplier": "EPE ONAB SPA",
+            "category_ids": [],
+            "items": [
+                (1, "دجاج منزوع الاحشاء", "كلغ", [3]),
+                (2, "البيض الطازج", "كلغ", [4]),
+            ],
+        },
+        {
+            "key": "fish",
+            "lot_name": "حصة : السمك",
+            "short_name": "السمك",
+            "default_supplier": "حكوم مبروكة",
+            "category_ids": [1],
+            "items": [
+                (1, "سمك البوقا الطازج", "كلغ", [85]),
+                (2, "سمك الساورال الطازج", "كلغ", [86]),
+                (3, "سمك السردين الطازج", "كلغ", [87]),
+            ],
+        },
+        {
+            "key": "bakery",
+            "lot_name": "الحصة رقم: 01 الحلويات والكعك والخبز العادي والخبز المحسن",
+            "short_name": "الحلويات والكعك والخبز العادي والخبز المحسن",
+            "default_supplier": "",
+            "category_ids": [5],
+            "items": [
+                (1, "خبز برغر", "وحدة", [88]),
+                (2, "ميل فاي", "وحدة", [89]),
+                (3, "بقلاوة", "وحدة", [90]),
+                (4, "حلويات جافة (كروكي)", "وحدة", [91]),
+                (5, "خبز محسن 250غ", "وحدة", [92]),
+                (6, "زلابية", "وحدة", [93]),
+                (7, "قلب اللوز", "وحدة", [94]),
+                (8, "حلويات جافة (بتي فور)", "وحدة", [95]),
+                (9, "خبز بشكولاط", "وحدة", [96]),
+                (10, "هلاليات", "وحدة", [97]),
+                (11, "خبز عادي 250غ", "خبزة", [98, 119]),
+            ],
+        },
+    ]
+
+    @staticmethod
+    def _resolve_bakery_lot_name(residence_name: str = "", residence_code: str = "") -> str:
+        """تحديد تسمية حصة الحلويات والخبز حسب التقسيم الجغرافي لجدول الأسعار الرسمي"""
+        txt = f"{residence_name} {residence_code}"
+        if any(k in txt for k in ("حساني", "دحمان", "الشيخ التلي", "RES-01", "RES-02", "RES-04")):
+            return "الحصة رقم: 02 الحلويات والكعك والخبز العادي والخبز المحسن (فرشة)"
+        if any(k in txt for k in ("العبيدي", "قربشي", "قريشي", "بن مالك", "لخضاري", "RES-03", "RES-05", "RES-06", "RES-07")):
+            return "الحصة رقم: 03 الحلويات والكعك والخبز العادي والخبز المحسن (نعام)"
+        return "الحصة رقم: 01 الحلويات والكعك والخبز العادي والخبز المحسن"
+
+    def _ensure_lot_suppliers_table(self, conn) -> None:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS lot_suppliers_config (
+                residence_id INTEGER NOT NULL,
+                lot_key TEXT NOT NULL,
+                supplier_name TEXT NOT NULL DEFAULT '',
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (residence_id, lot_key)
+            )
+        """)
+
+    def get_lot_suppliers_config(self, residence_id: Optional[int] = None) -> Dict[str, str]:
+        """استرجاع أسماء الموردين لكل حصة للإقامة النشطة (الافتراضي من ملف Excel + أي تخصيص محفوظ)"""
+        r_id = residence_id or self.residence_id
+        defaults = {lot["key"]: lot["default_supplier"] for lot in self.EXCEL_INCOME_LOTS}
+        with self.db.get_connection() as conn:
+            self._ensure_lot_suppliers_table(conn)
+            rows = conn.execute(
+                "SELECT lot_key, supplier_name FROM lot_suppliers_config WHERE residence_id = ?",
+                (r_id,)
+            ).fetchall()
+            for r in rows:
+                if r["lot_key"] in defaults:
+                    defaults[r["lot_key"]] = r["supplier_name"] or ""
+        return defaults
+
+    def save_lot_suppliers_config(self, mapping: Dict[str, str], residence_id: Optional[int] = None) -> None:
+        """حفظ أسماء الموردين المخصصة للحصص لإقامة محددة"""
+        r_id = residence_id or self.residence_id
+        with self.db.get_connection() as conn:
+            self._ensure_lot_suppliers_table(conn)
+            for lot_key, supp_name in mapping.items():
+                conn.execute("""
+                    INSERT INTO lot_suppliers_config (residence_id, lot_key, supplier_name, updated_at)
+                    VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(residence_id, lot_key) DO UPDATE SET
+                        supplier_name = excluded.supplier_name,
+                        updated_at = CURRENT_TIMESTAMP
+                """, (r_id, lot_key, (supp_name or "").strip()))
+            conn.commit()
+
+    def get_income_situation_by_lot_supplier(
+        self,
+        start_date: str,
+        end_date: str,
+        lot_key: str = "ALL",
+        supplier_filter: str = "ALL",
+        residence_id: Optional[int] = None,
+        hide_zero: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        حساب وضعية المدخولات (التوريد) للفترة [start_date .. end_date]
+        موزعة حسب الحصص والموردين المعتمدين في ملف Excel الرسمي.
+        """
+        r_id = residence_id or self.residence_id
+        if start_date > end_date:
+            start_date, end_date = end_date, start_date
+
+        suppliers_map = self.get_lot_suppliers_config(r_id)
+
+        with self.db.get_connection() as conn:
+            res_row = conn.execute(
+                "SELECT id, code, name FROM residences WHERE id = ?",
+                (r_id,)
+            ).fetchone()
+            res_name = res_row["name"] if res_row else "الإقامة الجامعية"
+            res_code = res_row["code"] if res_row else ""
+
+            art_rows = conn.execute("""
+                SELECT a.id, a.name, a.unit, a.category_id, a.is_active,
+                       COALESCE(ra.price_ttc, a.price_ttc, 0.0) as price_ttc
+                FROM articles a
+                LEFT JOIN residence_articles ra ON a.id = ra.article_id AND ra.residence_id = ?
+                ORDER BY a.id ASC
+            """, (r_id,)).fetchall()
+            arts_by_id = {r["id"]: dict(r) for r in art_rows}
+
+            sup_rows = conn.execute("""
+                SELECT article_id, COALESCE(SUM(qty_in), 0.0) as total_qty
+                FROM stock_movements
+                WHERE residence_id = ?
+                  AND movement_type = 'SUPPLY_IN'
+                  AND date BETWEEN ? AND ?
+                GROUP BY article_id
+            """, (r_id, start_date, end_date)).fetchall()
+            qty_by_art = {r["article_id"]: float(r["total_qty"] or 0.0) for r in sup_rows}
+
+        mapped_art_ids = set()
+        for lot_def in self.EXCEL_INCOME_LOTS:
+            for _, _, _, art_ids in lot_def["items"]:
+                mapped_art_ids.update(art_ids)
+
+        unmapped_by_cat: Dict[int, List[Dict[str, Any]]] = {}
+        for aid, qty_val in qty_by_art.items():
+            if aid not in mapped_art_ids and qty_val > 0 and aid in arts_by_id:
+                art_info = arts_by_id[aid]
+                cat_id = art_info.get("category_id") or 3
+                unmapped_by_cat.setdefault(cat_id, []).append(art_info)
+
+        lots_meta = []
+        distinct_suppliers = []
+        selected_lots = []
+        grand_total_qty = 0.0
+        grand_total_amount = 0.0
+
+        for lot_def in self.EXCEL_INCOME_LOTS:
+            l_key = lot_def["key"]
+            l_name = (
+                self._resolve_bakery_lot_name(res_name, res_code)
+                if l_key == "bakery"
+                else lot_def["lot_name"]
+            )
+            supp_name = suppliers_map.get(l_key, lot_def["default_supplier"]).strip()
+            lots_meta.append({
+                "key": l_key,
+                "lot_name": l_name,
+                "short_name": lot_def["short_name"],
+                "supplier_name": supp_name,
+            })
+            if supp_name and supp_name not in distinct_suppliers:
+                distinct_suppliers.append(supp_name)
+
+            if lot_key and lot_key != "ALL" and l_key != lot_key:
+                continue
+            if supplier_filter and supplier_filter != "ALL":
+                if supp_name != supplier_filter:
+                    continue
+
+            lot_items = []
+            lot_total_qty = 0.0
+            lot_total_amount = 0.0
+
+            for num, disp_name, default_unit, art_ids in lot_def["items"]:
+                primary_art = next((arts_by_id[aid] for aid in art_ids if aid in arts_by_id), None)
+                unit = (primary_art["unit"] if (primary_art and primary_art.get("unit")) else default_unit)
+                price_ttc = round(float(primary_art["price_ttc"]) if primary_art else 0.0, 2)
+                qty = sum(qty_by_art.get(aid, 0.0) for aid in art_ids)
+                amount = round(qty * price_ttc, 2)
+
+                if hide_zero and abs(qty) < 1e-6:
+                    continue
+
+                lot_total_qty += qty
+                lot_total_amount = round(lot_total_amount + amount, 2)
+                lot_items.append({
+                    "num": num,
+                    "name": disp_name,
+                    "unit": unit,
+                    "qty": qty,
+                    "price_ttc": price_ttc,
+                    "amount": amount,
+                })
+
+            # إدراج أي مواد إضافية مستوردة أو مضافة يدوياً بها مدخولات في هذه الفترة
+            next_num = len(lot_def["items"]) + 1
+            for cat_id in lot_def.get("category_ids", []):
+                for extra_art in unmapped_by_cat.get(cat_id, []):
+                    aid = extra_art["id"]
+                    qty = qty_by_art.get(aid, 0.0)
+                    if qty <= 0:
+                        continue
+                    price_ttc = round(float(extra_art.get("price_ttc") or 0.0), 2)
+                    amount = round(qty * price_ttc, 2)
+                    lot_total_qty += qty
+                    lot_total_amount = round(lot_total_amount + amount, 2)
+                    lot_items.append({
+                        "num": next_num,
+                        "name": extra_art["name"],
+                        "unit": extra_art.get("unit") or "كلغ",
+                        "qty": qty,
+                        "price_ttc": price_ttc,
+                        "amount": amount,
+                    })
+                    next_num += 1
+
+            grand_total_qty += lot_total_qty
+            grand_total_amount = round(grand_total_amount + lot_total_amount, 2)
+
+            selected_lots.append({
+                "key": l_key,
+                "lot_name": l_name,
+                "short_name": lot_def["short_name"],
+                "supplier_name": supp_name,
+                "items": lot_items,
+                "total_qty": lot_total_qty,
+                "total_amount": lot_total_amount,
+            })
+
+        return {
+            "residence_id": r_id,
+            "residence_name": res_name,
+            "start_date": start_date,
+            "end_date": end_date,
+            "lots_meta": lots_meta,
+            "distinct_suppliers": distinct_suppliers,
+            "lots": selected_lots,
+            "grand_total_qty": grand_total_qty,
+            "grand_total_amount": grand_total_amount,
+        }
