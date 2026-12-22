@@ -1486,12 +1486,17 @@ class StockService:
             # 1. معالجة خروج المطبخ (KITCHEN)
             kitchen_items = [it for it in articles_input if (it.get("bf_qty", 0) > 0 or it.get("lu_qty", 0) > 0 or it.get("di_qty", 0) > 0)]
 
-            # حذف وصولات الاستهلاك السابقة لهذا اليوم لإعادة بنائها بدقة
+            # حذف وصولات الاستهلاك السابقة لهذا اليوم لإعادة بنائها بدقة مع تطهير أي حركات يتيمة لنفس اليوم
             old_ev = conn.execute("SELECT id FROM exit_vouchers WHERE date = ? AND voucher_type = 'KITCHEN' AND residence_id = ?", (date_str, r_id)).fetchall()
             for r in old_ev:
                 conn.execute("DELETE FROM exit_voucher_items WHERE voucher_id = ?", (r["id"],))
                 conn.execute("DELETE FROM exit_vouchers WHERE id = ?", (r["id"],))
-                conn.execute("DELETE FROM stock_movements WHERE voucher_id = ? AND movement_type IN ('BREAKFAST_OUT', 'LUNCH_OUT', 'DINNER_OUT') AND residence_id = ?", (r["id"], r_id))
+                conn.execute("DELETE FROM stock_movements WHERE voucher_id = ? AND movement_type IN ('BREAKFAST_OUT', 'LUNCH_OUT', 'DINNER_OUT', 'KITCHEN_OUT') AND residence_id = ?", (r["id"], r_id))
+            conn.execute("""
+                DELETE FROM stock_movements
+                WHERE residence_id = ? AND date = ?
+                  AND movement_type IN ('BREAKFAST_OUT', 'LUNCH_OUT', 'DINNER_OUT', 'KITCHEN_OUT')
+            """, (r_id, date_str))
 
             if kitchen_items:
                 tot_bf = round(sum(round(float(it.get("bf_qty", 0.0) or 0.0) * round(float(it.get("price_ttc", 0.0) or 0.0), 2), 2) for it in kitchen_items), 2)
@@ -1556,6 +1561,13 @@ class StockService:
                 conn.execute("DELETE FROM entry_voucher_items WHERE voucher_id = ?", (r["id"],))
                 conn.execute("DELETE FROM entry_vouchers WHERE id = ?", (r["id"],))
                 conn.execute("DELETE FROM stock_movements WHERE voucher_id = ? AND movement_type = 'LOAN_IN' AND residence_id = ?", (r["id"], r_id))
+            conn.execute("""
+                DELETE FROM stock_movements
+                WHERE residence_id = ? AND date = ? AND movement_type = 'LOAN_IN'
+                  AND (voucher_id IS NULL OR voucher_id NOT IN (
+                      SELECT id FROM entry_vouchers WHERE residence_id = ? AND date = ? AND voucher_type = 'LOAN_IN'
+                  ))
+            """, (r_id, date_str, r_id, date_str))
 
             if loan_in_items:
                 tot_li = sum(float(it.get("loan_in_qty", 0)) * float(it["price_ttc"]) for it in loan_in_items)
@@ -1589,6 +1601,13 @@ class StockService:
                 conn.execute("DELETE FROM exit_voucher_items WHERE voucher_id = ?", (r["id"],))
                 conn.execute("DELETE FROM exit_vouchers WHERE id = ?", (r["id"],))
                 conn.execute("DELETE FROM stock_movements WHERE voucher_id = ? AND movement_type = 'LOAN_OUT' AND residence_id = ?", (r["id"], r_id))
+            conn.execute("""
+                DELETE FROM stock_movements
+                WHERE residence_id = ? AND date = ? AND movement_type = 'LOAN_OUT'
+                  AND (voucher_id IS NULL OR voucher_id NOT IN (
+                      SELECT id FROM exit_vouchers WHERE residence_id = ? AND date = ? AND voucher_type = 'LOAN_OUT'
+                  ))
+            """, (r_id, date_str, r_id, date_str))
 
             if loan_out_items:
                 tot_lo = sum(float(it.get("loan_out_qty", 0)) * float(it["price_ttc"]) for it in loan_out_items)
@@ -1620,6 +1639,7 @@ class StockService:
                 conn.execute("DELETE FROM exit_voucher_items WHERE voucher_id = ?", (r["id"],))
                 conn.execute("DELETE FROM exit_vouchers WHERE id = ?", (r["id"],))
                 conn.execute("DELETE FROM stock_movements WHERE voucher_id = ? AND movement_type = 'WASTE_OUT' AND residence_id = ?", (r["id"], r_id))
+            conn.execute("DELETE FROM stock_movements WHERE residence_id = ? AND date = ? AND movement_type = 'WASTE_OUT'", (r_id, date_str))
 
             prev_waste_recs = {
                 r["article_id"]: (r["reason"], r["notes"])
@@ -1683,6 +1703,13 @@ class StockService:
                 conn.execute("DELETE FROM entry_voucher_items WHERE voucher_id = ?", (r["id"],))
                 conn.execute("DELETE FROM entry_vouchers WHERE id = ?", (r["id"],))
                 conn.execute("DELETE FROM stock_movements WHERE voucher_id = ? AND movement_type = 'SUPPLY_IN' AND residence_id = ?", (r["id"], r_id))
+            conn.execute("""
+                DELETE FROM stock_movements
+                WHERE residence_id = ? AND date = ? AND movement_type = 'SUPPLY_IN'
+                  AND (voucher_id IS NULL OR voucher_id NOT IN (
+                      SELECT id FROM entry_vouchers WHERE residence_id = ? AND date = ?
+                  ))
+            """, (r_id, date_str, r_id, date_str))
 
             if supply_items:
                 tot_sup = sum(it["supply_qty"] * it["price_ttc"] for it in supply_items)
@@ -3061,12 +3088,12 @@ class StockService:
                     entry_v_id = row_en["id"]
 
             if exit_v_id:
-                conn.execute("DELETE FROM stock_movements WHERE voucher_id = ? AND movement_type = 'LOAN_OUT'", (exit_v_id,))
+                conn.execute("DELETE FROM stock_movements WHERE voucher_id = ? AND movement_type = 'LOAN_OUT' AND residence_id = ?", (exit_v_id, from_res_id))
                 conn.execute("DELETE FROM exit_voucher_items WHERE voucher_id = ?", (exit_v_id,))
                 conn.execute("DELETE FROM exit_vouchers WHERE id = ?", (exit_v_id,))
 
             if entry_v_id:
-                conn.execute("DELETE FROM stock_movements WHERE voucher_id = ? AND movement_type = 'LOAN_IN'", (entry_v_id,))
+                conn.execute("DELETE FROM stock_movements WHERE voucher_id = ? AND movement_type = 'LOAN_IN' AND residence_id = ?", (entry_v_id, to_res_id))
                 conn.execute("DELETE FROM entry_voucher_items WHERE voucher_id = ?", (entry_v_id,))
                 conn.execute("DELETE FROM entry_vouchers WHERE id = ?", (entry_v_id,))
 
@@ -3303,6 +3330,7 @@ class StockService:
                 conn.execute("DELETE FROM exit_voucher_items WHERE voucher_id = ?", (r["id"],))
                 conn.execute("DELETE FROM exit_vouchers WHERE id = ?", (r["id"],))
                 conn.execute("DELETE FROM stock_movements WHERE voucher_id = ? AND movement_type = 'WASTE_OUT' AND residence_id = ?", (r["id"], r_id))
+            conn.execute("DELETE FROM stock_movements WHERE residence_id = ? AND date = ? AND movement_type = 'WASTE_OUT'", (r_id, date_str))
 
             active_waste = [it for it in waste_items if float(it.get("waste_qty", 0.0) or 0.0) > 0]
             if active_waste:
@@ -3742,3 +3770,369 @@ class StockService:
             "grand_total_qty": grand_total_qty,
             "grand_total_amount": grand_total_amount,
         }
+
+    # -------------------------------------------------------------
+    # محرك المصالحة والتكامل التام بين الوصولات وسجل حركات المخزون
+    # -------------------------------------------------------------
+    @staticmethod
+    def _ensure_reconciled_voucher(conn, tbl: str, residence_id: int, date_str: str, vtype: str, default_num: str, notes: str) -> int:
+        """إيجاد أو إنشاء وصل إدخال/إخراج يربط حركات المخزون المستعادة بسند صالح دون تكرار الرقم"""
+        if tbl == "entry_vouchers":
+            if vtype in ("SUPPLIER", "SUPPLY"):
+                row = conn.execute(
+                    "SELECT id FROM entry_vouchers WHERE residence_id = ? AND date = ? AND voucher_type IN ('SUPPLIER', 'SUPPLY') ORDER BY id DESC LIMIT 1",
+                    (residence_id, date_str)
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT id FROM entry_vouchers WHERE residence_id = ? AND date = ? AND voucher_type = ? ORDER BY id DESC LIMIT 1",
+                    (residence_id, date_str, vtype)
+                ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT id FROM exit_vouchers WHERE residence_id = ? AND date = ? AND voucher_type = ? ORDER BY id DESC LIMIT 1",
+                (residence_id, date_str, vtype)
+            ).fetchone()
+        if row:
+            return int(row[0])
+
+        vnum = default_num
+        if conn.execute(f"SELECT 1 FROM {tbl} WHERE voucher_number = ?", (vnum,)).fetchone():
+            vnum = f"{default_num}-R{residence_id}"
+        if conn.execute(f"SELECT 1 FROM {tbl} WHERE voucher_number = ?", (vnum,)).fetchone():
+            vnum = f"{vnum}-{abs(hash((residence_id, date_str, vtype))) % 10000}"
+
+        if tbl == "entry_vouchers":
+            cur = conn.execute(
+                "INSERT INTO entry_vouchers (residence_id, voucher_number, date, voucher_type, delivery_note_ref, total_amount, notes) VALUES (?, ?, ?, ?, 'AUTO-RECONCILED', 0.0, ?)",
+                (residence_id, vnum, date_str, vtype, notes)
+            )
+        else:
+            cur = conn.execute(
+                "INSERT INTO exit_vouchers (residence_id, voucher_number, date, voucher_type, total_amount, notes) VALUES (?, ?, ?, ?, 0.0, ?)",
+                (residence_id, vnum, date_str, vtype, notes)
+            )
+        return int(cur.lastrowid)
+
+    @classmethod
+    def reconcile_residence_stock_in_conn(cls, conn, residence_id: int) -> Dict[str, int]:
+        """
+        مصالحـة وتكامل ثنائي الاتجاه 100% بين:
+        - الوصولات (entry_vouchers / exit_vouchers) وسجلات الإتلاف (daily_waste_records)
+        - سجل الحركات التراكمية (stock_movements)
+        لمنع أي فجوة بين باقي المخزون في يوم D ومخزون أول مدة في يوم D+1.
+        """
+        stats = {"dedup_sm": 0, "ev_restored": 0, "ex_restored": 0, "sm_restored": 0, "waste_synced": 0}
+        r_id = int(residence_id)
+
+        # 0. إزالة أي حركات INITIAL متسللة تسبب تضاعف الرصيد الافتتاحي
+        conn.execute("DELETE FROM stock_movements WHERE residence_id = ? AND movement_type = 'INITIAL'", (r_id,))
+
+        # 1. حذف حركات stock_movements المكررة اليتيمة التي فقدت وصلها عند استبداله بوصل أحدث لنفس (اليوم، المادة، الصنف)
+        dedup_groups = [
+            ("exit_vouchers", ("KITCHEN",), ("BREAKFAST_OUT", "LUNCH_OUT", "DINNER_OUT", "KITCHEN_OUT"), "qty_out"),
+            ("exit_vouchers", ("LOAN_OUT",), ("LOAN_OUT",), "qty_out"),
+            ("exit_vouchers", ("WASTE",), ("WASTE_OUT",), "qty_out"),
+            ("entry_vouchers", ("SUPPLIER", "SUPPLY"), ("SUPPLY_IN",), "qty_in"),
+            ("entry_vouchers", ("LOAN_IN",), ("LOAN_IN",), "qty_in"),
+        ]
+        for v_tbl, v_types, sm_types, q_col in dedup_groups:
+            sm_ph = ",".join("?" for _ in sm_types)
+            vt_ph = ",".join("?" for _ in v_types)
+            pairs = conn.execute(f"""
+                SELECT date, article_id
+                FROM stock_movements
+                WHERE residence_id = ? AND movement_type IN ({sm_ph}) AND {q_col} > 0
+                GROUP BY date, article_id
+                HAVING COUNT(DISTINCT COALESCE(voucher_id, -1)) > 1
+            """, (r_id, *sm_types)).fetchall()
+            for p in pairs:
+                d_str, aid = p[0], p[1]
+                live_vids = {
+                    int(r[0]) for r in conn.execute(
+                        f"SELECT id FROM {v_tbl} WHERE residence_id = ? AND date = ? AND voucher_type IN ({vt_ph})",
+                        (r_id, d_str, *v_types)
+                    ).fetchall()
+                }
+                if not live_vids:
+                    continue
+                sm_vids = [
+                    r[0] for r in conn.execute(f"""
+                        SELECT DISTINCT voucher_id FROM stock_movements
+                        WHERE residence_id = ? AND date = ? AND article_id = ? AND movement_type IN ({sm_ph}) AND {q_col} > 0
+                    """, (r_id, d_str, aid, *sm_types)).fetchall()
+                ]
+                has_live_in_sm = any((v in live_vids) for v in sm_vids if v is not None)
+                if not has_live_in_sm:
+                    continue
+                for sv in sm_vids:
+                    if sv is None or sv not in live_vids:
+                        if sv is None:
+                            cur = conn.execute(f"""
+                                DELETE FROM stock_movements
+                                WHERE residence_id = ? AND date = ? AND article_id = ? AND voucher_id IS NULL AND movement_type IN ({sm_ph}) AND {q_col} > 0
+                            """, (r_id, d_str, aid, *sm_types))
+                        else:
+                            cur = conn.execute(f"""
+                                DELETE FROM stock_movements
+                                WHERE residence_id = ? AND date = ? AND article_id = ? AND voucher_id = ? AND movement_type IN ({sm_ph}) AND {q_col} > 0
+                            """, (r_id, d_str, aid, sv, *sm_types))
+                        stats["dedup_sm"] += cur.rowcount
+
+        # 2. استعادة بنود وصولات الدخول المفقودة انطلاقاً من حركات stock_movements الباقية
+        sm_ins = conn.execute("""
+            SELECT date, article_id,
+                   CASE WHEN movement_type = 'LOAN_IN' THEN 'LOAN_IN' ELSE 'SUPPLIER' END AS vtype,
+                   SUM(qty_in) AS q, MAX(unit_price) AS p
+            FROM stock_movements
+            WHERE residence_id = ? AND movement_type IN ('SUPPLY_IN', 'LOAN_IN') AND qty_in > 0
+            GROUP BY date, article_id, CASE WHEN movement_type = 'LOAN_IN' THEN 'LOAN_IN' ELSE 'SUPPLIER' END
+        """, (r_id,)).fetchall()
+        for m in sm_ins:
+            d_str, aid, vtype, sm_q, p = m[0], int(m[1]), m[2], float(m[3] or 0.0), float(m[4] or 0.0)
+            if vtype == "SUPPLIER":
+                v_q = float(conn.execute("""
+                    SELECT COALESCE(SUM(evi.quantity), 0)
+                    FROM entry_voucher_items evi JOIN entry_vouchers ev ON evi.voucher_id = ev.id
+                    WHERE ev.residence_id = ? AND ev.date = ? AND evi.article_id = ? AND ev.voucher_type IN ('SUPPLIER', 'SUPPLY')
+                """, (r_id, d_str, aid)).fetchone()[0] or 0.0)
+            else:
+                v_q = float(conn.execute("""
+                    SELECT COALESCE(SUM(evi.quantity), 0)
+                    FROM entry_voucher_items evi JOIN entry_vouchers ev ON evi.voucher_id = ev.id
+                    WHERE ev.residence_id = ? AND ev.date = ? AND evi.article_id = ? AND ev.voucher_type = 'LOAN_IN'
+                """, (r_id, d_str, aid)).fetchone()[0] or 0.0)
+            diff = sm_q - v_q
+            if diff > 1e-4:
+                suffix = "SUP" if vtype == "SUPPLIER" else "LOAN-IN"
+                ev_id = cls._ensure_reconciled_voucher(
+                    conn, "entry_vouchers", r_id, d_str, vtype,
+                    f"BE-{r_id}-{d_str}-{suffix}", "وصل دخول مستعاد تلقائياً من حركات المخزون"
+                )
+                conn.execute("""
+                    INSERT INTO entry_voucher_items (voucher_id, article_id, quantity, unit_price_ht, tva_rate, unit_price_ttc, total_price)
+                    VALUES (?, ?, ?, 0.0, 0.0, ?, ?)
+                """, (ev_id, aid, diff, p, round(diff * p, 2)))
+                stats["ev_restored"] += 1
+
+        # 3. استعادة بنود وصولات الإخراج (مطبخ / إعارة / إتلاف) من حركات stock_movements
+        sm_outs = conn.execute("""
+            SELECT date, article_id,
+                   COALESCE(SUM(CASE WHEN movement_type = 'BREAKFAST_OUT' THEN qty_out ELSE 0 END), 0) AS bf,
+                   COALESCE(SUM(CASE WHEN movement_type IN ('LUNCH_OUT', 'KITCHEN_OUT') THEN qty_out ELSE 0 END), 0) AS lu,
+                   COALESCE(SUM(CASE WHEN movement_type = 'DINNER_OUT' THEN qty_out ELSE 0 END), 0) AS di,
+                   COALESCE(SUM(CASE WHEN movement_type = 'LOAN_OUT' THEN qty_out ELSE 0 END), 0) AS lo,
+                   MAX(unit_price) AS p
+            FROM stock_movements
+            WHERE residence_id = ? AND movement_type IN ('BREAKFAST_OUT', 'LUNCH_OUT', 'DINNER_OUT', 'KITCHEN_OUT', 'LOAN_OUT') AND qty_out > 0
+            GROUP BY date, article_id
+        """, (r_id,)).fetchall()
+        for m in sm_outs:
+            d_str, aid = m[0], int(m[1])
+            sm_bf, sm_lu, sm_di, sm_lo = float(m[2] or 0.0), float(m[3] or 0.0), float(m[4] or 0.0), float(m[5] or 0.0)
+            p = float(m[6] or 0.0)
+
+            sm_k_tot = sm_bf + sm_lu + sm_di
+            if sm_k_tot > 1e-4:
+                ex_k = conn.execute("""
+                    SELECT COALESCE(SUM(exi.qty_breakfast), 0), COALESCE(SUM(exi.qty_lunch), 0),
+                           COALESCE(SUM(exi.qty_dinner), 0), COALESCE(SUM(exi.total_qty), 0)
+                    FROM exit_voucher_items exi JOIN exit_vouchers ex ON exi.voucher_id = ex.id
+                    WHERE ex.residence_id = ? AND ex.date = ? AND exi.article_id = ? AND ex.voucher_type = 'KITCHEN'
+                """, (r_id, d_str, aid)).fetchone()
+                ex_bf, ex_lu, ex_di, ex_tot = float(ex_k[0] or 0.0), float(ex_k[1] or 0.0), float(ex_k[2] or 0.0), float(ex_k[3] or 0.0)
+                rem = sm_k_tot - ex_tot
+                if rem > 1e-4:
+                    a_bf = min(rem, max(0.0, sm_bf - ex_bf)); rem -= a_bf
+                    a_lu = min(rem, max(0.0, sm_lu - ex_lu)); rem -= a_lu
+                    a_di = min(rem, max(0.0, sm_di - ex_di)); rem -= a_di
+                    if rem > 1e-4:
+                        a_lu += rem
+                    add_tot = a_bf + a_lu + a_di
+                    ex_id = cls._ensure_reconciled_voucher(
+                        conn, "exit_vouchers", r_id, d_str, "KITCHEN",
+                        f"BS-{r_id}-{d_str}-KITCHEN", "استهلاك ورقة اليوم (مستعاد من الحركات)"
+                    )
+                    conn.execute("""
+                        INSERT INTO exit_voucher_items (voucher_id, article_id, qty_breakfast, qty_lunch, qty_dinner, qty_other, total_qty, unit_price_ttc, total_cost)
+                        VALUES (?, ?, ?, ?, ?, 0.0, ?, ?, ?)
+                    """, (ex_id, aid, a_bf, a_lu, a_di, add_tot, p, round(add_tot * p, 2)))
+                    stats["ex_restored"] += 1
+
+            if sm_lo > 1e-4:
+                ex_lo = float(conn.execute("""
+                    SELECT COALESCE(SUM(exi.total_qty), 0)
+                    FROM exit_voucher_items exi JOIN exit_vouchers ex ON exi.voucher_id = ex.id
+                    WHERE ex.residence_id = ? AND ex.date = ? AND exi.article_id = ? AND ex.voucher_type = 'LOAN_OUT'
+                """, (r_id, d_str, aid)).fetchone()[0] or 0.0)
+                if sm_lo - ex_lo > 1e-4:
+                    diff = sm_lo - ex_lo
+                    ex_id = cls._ensure_reconciled_voucher(
+                        conn, "exit_vouchers", r_id, d_str, "LOAN_OUT",
+                        f"BS-{r_id}-{d_str}-LOAN-OUT", "إعارة مستعادة من حركات المخزون"
+                    )
+                    conn.execute("""
+                        INSERT INTO exit_voucher_items (voucher_id, article_id, qty_breakfast, qty_lunch, qty_dinner, qty_other, total_qty, unit_price_ttc, total_cost)
+                        VALUES (?, ?, 0.0, 0.0, 0.0, ?, ?, ?, ?)
+                    """, (ex_id, aid, diff, diff, p, round(diff * p, 2)))
+                    stats["ex_restored"] += 1
+
+        # 4. مصالحة حركات الإتلاف الثلاثية (daily_waste_records == exit_vouchers WASTE == stock_movements WASTE_OUT)
+        waste_keys = set()
+        for r in conn.execute("SELECT date, article_id FROM daily_waste_records WHERE residence_id = ?", (r_id,)).fetchall():
+            waste_keys.add((r[0], int(r[1])))
+        for r in conn.execute("SELECT ex.date, exi.article_id FROM exit_voucher_items exi JOIN exit_vouchers ex ON exi.voucher_id = ex.id WHERE ex.residence_id = ? AND ex.voucher_type = 'WASTE'", (r_id,)).fetchall():
+            waste_keys.add((r[0], int(r[1])))
+        for r in conn.execute("SELECT date, article_id FROM stock_movements WHERE residence_id = ? AND movement_type = 'WASTE_OUT' AND qty_out > 0", (r_id,)).fetchall():
+            waste_keys.add((r[0], int(r[1])))
+        for d_str, aid in sorted(waste_keys):
+            dw_q = float(conn.execute("SELECT COALESCE(SUM(quantity), 0) FROM daily_waste_records WHERE residence_id = ? AND date = ? AND article_id = ?", (r_id, d_str, aid)).fetchone()[0] or 0.0)
+            ev_q = float(conn.execute("SELECT COALESCE(SUM(exi.total_qty), 0) FROM exit_voucher_items exi JOIN exit_vouchers ex ON exi.voucher_id = ex.id WHERE ex.residence_id = ? AND ex.date = ? AND exi.article_id = ? AND ex.voucher_type = 'WASTE'", (r_id, d_str, aid)).fetchone()[0] or 0.0)
+            sm_q = float(conn.execute("SELECT COALESCE(SUM(qty_out), 0) FROM stock_movements WHERE residence_id = ? AND date = ? AND article_id = ? AND movement_type = 'WASTE_OUT'", (r_id, d_str, aid)).fetchone()[0] or 0.0)
+            target_w = max(dw_q, ev_q, sm_q)
+            if target_w <= 1e-4:
+                continue
+            p_row = conn.execute("SELECT COALESCE(ra.price_ttc, a.price_ttc, 0.0) FROM articles a LEFT JOIN residence_articles ra ON a.id = ra.article_id AND ra.residence_id = ? WHERE a.id = ?", (r_id, aid)).fetchone()
+            p = float(p_row[0] or 0.0) if p_row else 0.0
+            if target_w - dw_q > 1e-4:
+                existing_dw = conn.execute("SELECT id, quantity FROM daily_waste_records WHERE residence_id = ? AND date = ? AND article_id = ?", (r_id, d_str, aid)).fetchone()
+                if existing_dw:
+                    conn.execute("UPDATE daily_waste_records SET quantity = ?, total_value = ? WHERE id = ?", (target_w, round(target_w * p, 2), existing_dw[0]))
+                else:
+                    conn.execute("INSERT INTO daily_waste_records (residence_id, date, article_id, quantity, unit_price_ttc, total_value, reason, notes) VALUES (?, ?, ?, ?, ?, ?, 'تالف', 'مزامنة الإتلاف تلقائياً')",
+                                 (r_id, d_str, aid, target_w, p, round(target_w * p, 2)))
+                stats["waste_synced"] += 1
+            w_ex_id = cls._ensure_reconciled_voucher(conn, "exit_vouchers", r_id, d_str, "WASTE", f"BS-{r_id}-{d_str}-WASTE", "إتلاف ورقة اليوم")
+            if target_w - ev_q > 1e-4:
+                diff = target_w - ev_q
+                conn.execute("INSERT INTO exit_voucher_items (voucher_id, article_id, qty_breakfast, qty_lunch, qty_dinner, qty_other, total_qty, unit_price_ttc, total_cost) VALUES (?, ?, 0.0, 0.0, 0.0, ?, ?, ?, ?)",
+                             (w_ex_id, aid, diff, diff, p, round(diff * p, 2)))
+                stats["ex_restored"] += 1
+            if target_w - sm_q > 1e-4:
+                diff = target_w - sm_q
+                conn.execute("INSERT INTO stock_movements (residence_id, date, article_id, movement_type, voucher_id, qty_in, qty_out, unit_price, total_value, balance_after) VALUES (?, ?, ?, 'WASTE_OUT', ?, 0.0, ?, ?, ?, 0.0)",
+                             (r_id, d_str, aid, w_ex_id, diff, p, round(diff * p, 2)))
+                stats["sm_restored"] += 1
+
+        # 5. استكمال حركات stock_movements الناقصة من وصولات الدخول والخروج السليمة
+        ev_items_agg = conn.execute("""
+            SELECT ev.date, evi.article_id,
+                   CASE WHEN ev.voucher_type = 'LOAN_IN' THEN 'LOAN_IN' ELSE 'SUPPLY_IN' END AS mtype,
+                   SUM(evi.quantity) AS vq, MAX(evi.unit_price_ttc) AS p, MAX(ev.id) AS vid
+            FROM entry_voucher_items evi JOIN entry_vouchers ev ON evi.voucher_id = ev.id
+            WHERE ev.residence_id = ? AND evi.quantity > 0
+            GROUP BY ev.date, evi.article_id, CASE WHEN ev.voucher_type = 'LOAN_IN' THEN 'LOAN_IN' ELSE 'SUPPLY_IN' END
+        """, (r_id,)).fetchall()
+        for it in ev_items_agg:
+            d_str, aid, mtype, v_q, p, vid = it[0], int(it[1]), it[2], float(it[3] or 0.0), float(it[4] or 0.0), int(it[5])
+            sm_q = float(conn.execute(
+                "SELECT COALESCE(SUM(qty_in), 0) FROM stock_movements WHERE residence_id = ? AND date = ? AND article_id = ? AND movement_type = ?",
+                (r_id, d_str, aid, mtype)
+            ).fetchone()[0] or 0.0)
+            if v_q - sm_q > 1e-4:
+                diff = v_q - sm_q
+                conn.execute("""
+                    INSERT INTO stock_movements (residence_id, date, article_id, movement_type, voucher_id, qty_in, qty_out, unit_price, total_value, balance_after)
+                    VALUES (?, ?, ?, ?, ?, ?, 0.0, ?, ?, 0.0)
+                """, (r_id, d_str, aid, mtype, vid, diff, p, round(diff * p, 2)))
+                stats["sm_restored"] += 1
+
+        ex_items_agg = conn.execute("""
+            SELECT ex.date, exi.article_id, ex.voucher_type,
+                   SUM(exi.qty_breakfast) AS bf, SUM(exi.qty_lunch) AS lu, SUM(exi.qty_dinner) AS di,
+                   SUM(exi.total_qty) AS tot, MAX(exi.unit_price_ttc) AS p, MAX(ex.id) AS vid
+            FROM exit_voucher_items exi JOIN exit_vouchers ex ON exi.voucher_id = ex.id
+            WHERE ex.residence_id = ? AND exi.total_qty > 0 AND ex.voucher_type IN ('KITCHEN', 'LOAN_OUT')
+            GROUP BY ex.date, exi.article_id, ex.voucher_type
+        """, (r_id,)).fetchall()
+        for it in ex_items_agg:
+            d_str, aid, vtype = it[0], int(it[1]), it[2]
+            v_bf, v_lu, v_di, v_tot = float(it[3] or 0.0), float(it[4] or 0.0), float(it[5] or 0.0), float(it[6] or 0.0)
+            p, vid = float(it[7] or 0.0), int(it[8])
+            if vtype == "KITCHEN":
+                sm_bf = float(conn.execute("SELECT COALESCE(SUM(qty_out), 0) FROM stock_movements WHERE residence_id = ? AND date = ? AND article_id = ? AND movement_type = 'BREAKFAST_OUT'", (r_id, d_str, aid)).fetchone()[0] or 0.0)
+                sm_lu = float(conn.execute("SELECT COALESCE(SUM(qty_out), 0) FROM stock_movements WHERE residence_id = ? AND date = ? AND article_id = ? AND movement_type IN ('LUNCH_OUT', 'KITCHEN_OUT')", (r_id, d_str, aid)).fetchone()[0] or 0.0)
+                sm_di = float(conn.execute("SELECT COALESCE(SUM(qty_out), 0) FROM stock_movements WHERE residence_id = ? AND date = ? AND article_id = ? AND movement_type = 'DINNER_OUT'", (r_id, d_str, aid)).fetchone()[0] or 0.0)
+                rem = v_tot - (sm_bf + sm_lu + sm_di)
+                if rem > 1e-4:
+                    for mtype, gap in [
+                        ("BREAKFAST_OUT", max(0.0, v_bf - sm_bf)),
+                        ("LUNCH_OUT", max(0.0, v_lu - sm_lu)),
+                        ("DINNER_OUT", max(0.0, v_di - sm_di)),
+                    ]:
+                        add_q = min(rem, gap)
+                        if add_q > 1e-4:
+                            conn.execute("""
+                                INSERT INTO stock_movements (residence_id, date, article_id, movement_type, voucher_id, qty_in, qty_out, unit_price, total_value, balance_after)
+                                VALUES (?, ?, ?, ?, ?, 0.0, ?, ?, ?, 0.0)
+                            """, (r_id, d_str, aid, mtype, vid, add_q, p, round(add_q * p, 2)))
+                            rem -= add_q
+                            stats["sm_restored"] += 1
+                    if rem > 1e-4:
+                        conn.execute("""
+                            INSERT INTO stock_movements (residence_id, date, article_id, movement_type, voucher_id, qty_in, qty_out, unit_price, total_value, balance_after)
+                            VALUES (?, ?, ?, 'LUNCH_OUT', ?, 0.0, ?, ?, ?, 0.0)
+                        """, (r_id, d_str, aid, vid, rem, p, round(rem * p, 2)))
+                        stats["sm_restored"] += 1
+            else:
+                sm_lo = float(conn.execute("SELECT COALESCE(SUM(qty_out), 0) FROM stock_movements WHERE residence_id = ? AND date = ? AND article_id = ? AND movement_type = 'LOAN_OUT'", (r_id, d_str, aid)).fetchone()[0] or 0.0)
+                if v_tot - sm_lo > 1e-4:
+                    diff = v_tot - sm_lo
+                    conn.execute("""
+                        INSERT INTO stock_movements (residence_id, date, article_id, movement_type, voucher_id, qty_in, qty_out, unit_price, total_value, balance_after)
+                        VALUES (?, ?, ?, 'LOAN_OUT', ?, 0.0, ?, ?, ?, 0.0)
+                    """, (r_id, d_str, aid, vid, diff, p, round(diff * p, 2)))
+                    stats["sm_restored"] += 1
+
+        # 6. استكمال مجاميع السندات المنشأة حديثاً وإعادة ضبط current_stock لكافة مواد الإقامة
+        conn.execute("""
+            UPDATE entry_vouchers
+            SET total_amount = COALESCE((SELECT ROUND(SUM(total_price), 2) FROM entry_voucher_items WHERE voucher_id = entry_vouchers.id), 0.0)
+            WHERE residence_id = ? AND COALESCE(total_amount, 0.0) = 0.0
+        """, (r_id,))
+        conn.execute("""
+            UPDATE exit_vouchers
+            SET total_amount = COALESCE((SELECT ROUND(SUM(total_cost), 2) FROM exit_voucher_items WHERE voucher_id = exit_vouchers.id), 0.0)
+            WHERE residence_id = ? AND COALESCE(total_amount, 0.0) = 0.0
+        """, (r_id,))
+        conn.execute("""
+            UPDATE residence_articles
+            SET current_stock = COALESCE(initial_stock, 0.0) + COALESCE((
+                SELECT SUM(qty_in) - SUM(qty_out)
+                FROM stock_movements
+                WHERE residence_id = ? AND article_id = residence_articles.article_id AND movement_type != 'INITIAL'
+            ), 0.0)
+            WHERE residence_id = ?
+        """, (r_id, r_id))
+        if r_id == 1:
+            conn.execute("""
+                UPDATE articles
+                SET current_stock = COALESCE(initial_stock, 0.0) + COALESCE((
+                    SELECT SUM(qty_in) - SUM(qty_out)
+                    FROM stock_movements
+                    WHERE residence_id = 1 AND article_id = articles.id AND movement_type != 'INITIAL'
+                ), 0.0)
+            """)
+        return stats
+
+    @classmethod
+    def reconcile_conn_all_residences(cls, conn) -> Dict[int, Dict[str, int]]:
+        """مصالحة وإصلاح تكامل المخزون والوصولات لكافة الإقامات داخل اتصال قاعدة بيانات قائم"""
+        out: Dict[int, Dict[str, int]] = {}
+        res_rows = conn.execute("SELECT id FROM residences ORDER BY id ASC").fetchall()
+        for r in res_rows:
+            rid = int(r[0])
+            out[rid] = cls.reconcile_residence_stock_in_conn(conn, rid)
+        return out
+
+    def reconcile_all_stock(self) -> Dict[int, Dict[str, int]]:
+        """تشغيل مصالحة شاملة لكافة الإقامات مع إبطال الكاش"""
+        with self.db.get_connection() as conn:
+            res = self.reconcile_conn_all_residences(conn)
+            conn.commit()
+        try:
+            from core.cache_service import CacheService
+            CacheService.invalidate_all()
+        except Exception:
+            pass
+        return res

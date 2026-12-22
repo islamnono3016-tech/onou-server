@@ -135,8 +135,16 @@ class SyncService:
         url = base_url or AppConfig.get_server_url()
         try:
             r = http_get(f"{url}/api/status", timeout=AppConfig.get("timeout_seconds", 25.0))
-            # الأكواد 200 تعني اتصال سليم، و 429 تعني أن السيرفر متصل وشغال ولكنه يطلب التهدئة
-            return r.status_code in (200, 429)
+            if r.status_code == 200:
+                try:
+                    ver = r.json().get("latest_app_version")
+                    if ver:
+                        self.last_server_app_version = str(ver).strip()
+                except Exception:
+                    pass
+                return True
+            # الأكواد 429 تعني أن السيرفر متصل وشغال ولكنه يطلب التهدئة
+            return r.status_code == 429
         except Exception:
             return False
 
@@ -332,8 +340,12 @@ class SyncService:
                         CacheService.invalidate_articles(r_id)
                         applied_count += 1
                     elif entity_type == "residence_full_push":
-                        self.pull_full_residence_data(r_id, base_url=url)
-                        applied_count += 1
+                        if "pulled_full_res_ids" not in locals():
+                            pulled_full_res_ids = set()
+                        if r_id not in pulled_full_res_ids:
+                            pulled_full_res_ids.add(r_id)
+                            self.pull_full_residence_data(r_id, base_url=url)
+                            applied_count += 1
                 except Exception as ev_err:
                     logger.warning(f"Error applying pulled sync event {ev.get('id')}: {ev_err}")
 
@@ -413,6 +425,10 @@ class SyncService:
                 conn.execute("DELETE FROM exit_voucher_items WHERE voucher_id IN (SELECT id FROM exit_vouchers WHERE residence_id = ?)", (residence_id,))
                 conn.execute("DELETE FROM exit_vouchers WHERE residence_id = ?", (residence_id,))
                 conn.execute("DELETE FROM stock_movements WHERE residence_id = ?", (residence_id,))
+                try:
+                    conn.execute("DELETE FROM daily_waste_records WHERE residence_id = ?", (residence_id,))
+                except Exception:
+                    pass
                 conn.execute("DELETE FROM daily_meals_tracking WHERE residence_id = ?", (residence_id,))
                 conn.execute("DELETE FROM residence_articles WHERE residence_id = ?", (residence_id,))
                 conn.execute("DELETE FROM residence_loan_items WHERE loan_id IN (SELECT id FROM residence_loans WHERE from_residence_id = ? OR to_residence_id = ?)", (residence_id, residence_id))
@@ -422,50 +438,232 @@ class SyncService:
                 conn.execute("DELETE FROM supplier_allocations WHERE residence_id = ?", (residence_id,))
                 conn.execute("DELETE FROM bon_commande_qty WHERE bon_id IN (SELECT id FROM bon_commande WHERE residence_id = ?)", (residence_id,))
                 conn.execute("DELETE FROM bon_commande WHERE residence_id = ?", (residence_id,))
-    
+
                 counts = {}
-    
-                # 2. إدراج القوائم المرجعية العامة إن وجدت (فئات، ممونين، مواد)
+                _cols_cache: Dict[str, List[str]] = {}
+
+                def _valid_cols(tbl_name: str, sample_row: Dict[str, Any], exclude: tuple = ()) -> List[str]:
+                    if tbl_name not in _cols_cache:
+                        _cols_cache[tbl_name] = [r[1] for r in conn.execute(f"PRAGMA table_info({tbl_name})").fetchall()]
+                    tbl_c = _cols_cache[tbl_name]
+                    ex_set = set(exclude)
+                    return [c for c in tbl_c if c in sample_row and c not in ex_set]
+
+                # 2. إدراج القوائم المرجعية العامة بأمان دون حذف أو استبدال الصفوف المرتبطة بإقامات أخرى
                 for tbl in ["categories", "suppliers", "articles"]:
                     rows = data.get(tbl, [])
                     if rows:
-                        cols = list(rows[0].keys())
-                        placeholders = ",".join("?" for _ in cols)
-                        sql = f"INSERT OR REPLACE INTO {tbl} ({','.join(cols)}) VALUES ({placeholders})"
-                        val_list = [tuple(r.get(c) for c in cols) for r in rows]
-                        conn.executemany(sql, val_list)
+                        cols = _valid_cols(tbl, rows[0])
+                        if cols:
+                            placeholders = ",".join("?" for _ in cols)
+                            sql = f"INSERT OR IGNORE INTO {tbl} ({','.join(cols)}) VALUES ({placeholders})"
+                            val_list = [tuple(r.get(c) for c in cols) for r in rows]
+                            conn.executemany(sql, val_list)
                         counts[tbl] = len(rows)
-    
-                # 3. إدراج بيانات الإقامة المعنية
-                tbl_order = [
+
+                # 3. إدراج الجداول الأبوية مع إعادة ترقيم المعرفات (Remapping) لمنع أي تصادم في PK بين الإقامات
+                ev_id_map: Dict[Any, int] = {}
+                ev_rows = data.get("entry_vouchers", [])
+                if ev_rows:
+                    cols = _valid_cols("entry_vouchers", {**ev_rows[0], "residence_id": residence_id}, exclude=("id",))
+                    placeholders = ",".join("?" for _ in cols)
+                    sql = f"INSERT INTO entry_vouchers ({','.join(cols)}) VALUES ({placeholders})"
+                    for r in ev_rows:
+                        r_norm = dict(r)
+                        r_norm["residence_id"] = residence_id
+                        cur = conn.execute(sql, tuple(r_norm.get(c) for c in cols))
+                        if r.get("id") is not None:
+                            ev_id_map[r["id"]] = int(cur.lastrowid)
+                counts["entry_vouchers"] = len(ev_rows)
+
+                evi_rows = data.get("entry_voucher_items", [])
+                if evi_rows:
+                    cols = _valid_cols("entry_voucher_items", evi_rows[0], exclude=("id",))
+                    placeholders = ",".join("?" for _ in cols)
+                    sql = f"INSERT INTO entry_voucher_items ({','.join(cols)}) VALUES ({placeholders})"
+                    val_list = []
+                    for r in evi_rows:
+                        old_vid = r.get("voucher_id")
+                        new_vid = ev_id_map.get(old_vid)
+                        if new_vid is None:
+                            continue
+                        r_norm = dict(r)
+                        r_norm["voucher_id"] = new_vid
+                        val_list.append(tuple(r_norm.get(c) for c in cols))
+                    if val_list:
+                        conn.executemany(sql, val_list)
+                    counts["entry_voucher_items"] = len(val_list)
+                else:
+                    counts["entry_voucher_items"] = 0
+
+                ex_id_map: Dict[Any, int] = {}
+                ex_rows = data.get("exit_vouchers", [])
+                if ex_rows:
+                    cols = _valid_cols("exit_vouchers", {**ex_rows[0], "residence_id": residence_id}, exclude=("id",))
+                    placeholders = ",".join("?" for _ in cols)
+                    sql = f"INSERT INTO exit_vouchers ({','.join(cols)}) VALUES ({placeholders})"
+                    for r in ex_rows:
+                        r_norm = dict(r)
+                        r_norm["residence_id"] = residence_id
+                        cur = conn.execute(sql, tuple(r_norm.get(c) for c in cols))
+                        if r.get("id") is not None:
+                            ex_id_map[r["id"]] = int(cur.lastrowid)
+                counts["exit_vouchers"] = len(ex_rows)
+
+                exi_rows = data.get("exit_voucher_items", [])
+                if exi_rows:
+                    cols = _valid_cols("exit_voucher_items", exi_rows[0], exclude=("id",))
+                    placeholders = ",".join("?" for _ in cols)
+                    sql = f"INSERT INTO exit_voucher_items ({','.join(cols)}) VALUES ({placeholders})"
+                    val_list = []
+                    for r in exi_rows:
+                        old_vid = r.get("voucher_id")
+                        new_vid = ex_id_map.get(old_vid)
+                        if new_vid is None:
+                            continue
+                        r_norm = dict(r)
+                        r_norm["voucher_id"] = new_vid
+                        val_list.append(tuple(r_norm.get(c) for c in cols))
+                    if val_list:
+                        conn.executemany(sql, val_list)
+                    counts["exit_voucher_items"] = len(val_list)
+                else:
+                    counts["exit_voucher_items"] = 0
+
+                sm_rows = [r for r in data.get("stock_movements", []) if r.get("movement_type") != "INITIAL"]
+                if sm_rows:
+                    cols = _valid_cols("stock_movements", {**sm_rows[0], "residence_id": residence_id}, exclude=("id",))
+                    placeholders = ",".join("?" for _ in cols)
+                    sql = f"INSERT INTO stock_movements ({','.join(cols)}) VALUES ({placeholders})"
+                    val_list = []
+                    for r in sm_rows:
+                        r_norm = dict(r)
+                        r_norm["residence_id"] = residence_id
+                        mtype = r_norm.get("movement_type", "")
+                        old_vid = r_norm.get("voucher_id")
+                        if old_vid is not None:
+                            if mtype in ("SUPPLY_IN", "LOAN_IN"):
+                                r_norm["voucher_id"] = ev_id_map.get(old_vid, old_vid)
+                            elif mtype in ("BREAKFAST_OUT", "LUNCH_OUT", "DINNER_OUT", "KITCHEN_OUT", "LOAN_OUT", "WASTE_OUT"):
+                                r_norm["voucher_id"] = ex_id_map.get(old_vid, old_vid)
+                        val_list.append(tuple(r_norm.get(c) for c in cols))
+                    conn.executemany(sql, val_list)
+                counts["stock_movements"] = len(sm_rows)
+
+                loan_id_map: Dict[Any, int] = {}
+                loan_rows = data.get("residence_loans", [])
+                if loan_rows:
+                    cols = _valid_cols("residence_loans", loan_rows[0], exclude=("id",))
+                    placeholders = ",".join("?" for _ in cols)
+                    upd_cols = [c for c in cols if c != "loan_number"]
+                    upd_clause = ",".join(f"{c}=excluded.{c}" for c in upd_cols)
+                    sql = f"INSERT INTO residence_loans ({','.join(cols)}) VALUES ({placeholders}) ON CONFLICT(loan_number) DO UPDATE SET {upd_clause}"
+                    for r in loan_rows:
+                        r_norm = dict(r)
+                        if r_norm.get("entry_voucher_id") in ev_id_map:
+                            r_norm["entry_voucher_id"] = ev_id_map[r_norm["entry_voucher_id"]]
+                        elif r_norm.get("to_residence_id") == residence_id:
+                            r_norm["entry_voucher_id"] = None
+                        if r_norm.get("exit_voucher_id") in ex_id_map:
+                            r_norm["exit_voucher_id"] = ex_id_map[r_norm["exit_voucher_id"]]
+                        elif r_norm.get("from_residence_id") == residence_id:
+                            r_norm["exit_voucher_id"] = None
+                        conn.execute(sql, tuple(r_norm.get(c) for c in cols))
+                        row_l = conn.execute("SELECT id FROM residence_loans WHERE loan_number = ?", (r_norm.get("loan_number"),)).fetchone()
+                        if row_l and r.get("id") is not None:
+                            loan_id_map[r["id"]] = int(row_l[0])
+                counts["residence_loans"] = len(loan_rows)
+
+                loan_item_rows = data.get("residence_loan_items", [])
+                if loan_item_rows:
+                    cols = _valid_cols("residence_loan_items", loan_item_rows[0], exclude=("id",))
+                    placeholders = ",".join("?" for _ in cols)
+                    sql = f"INSERT INTO residence_loan_items ({','.join(cols)}) VALUES ({placeholders})"
+                    val_list = []
+                    for r in loan_item_rows:
+                        new_lid = loan_id_map.get(r.get("loan_id"))
+                        if new_lid is None:
+                            continue
+                        r_norm = dict(r)
+                        r_norm["loan_id"] = new_lid
+                        val_list.append(tuple(r_norm.get(c) for c in cols))
+                    if val_list:
+                        conn.executemany(sql, val_list)
+                    counts["residence_loan_items"] = len(val_list)
+                else:
+                    counts["residence_loan_items"] = 0
+
+                bc_id_map: Dict[Any, int] = {}
+                bc_rows = data.get("bon_commande", [])
+                if bc_rows:
+                    cols = _valid_cols("bon_commande", {**bc_rows[0], "residence_id": residence_id}, exclude=("id",))
+                    placeholders = ",".join("?" for _ in cols)
+                    sql = f"INSERT OR REPLACE INTO bon_commande ({','.join(cols)}) VALUES ({placeholders})"
+                    for r in bc_rows:
+                        r_norm = dict(r)
+                        r_norm["residence_id"] = residence_id
+                        cur = conn.execute(sql, tuple(r_norm.get(c) for c in cols))
+                        row_b = conn.execute(
+                            "SELECT id FROM bon_commande WHERE residence_id = ? AND lot_index = ?",
+                            (residence_id, r_norm.get("lot_index"))
+                        ).fetchone()
+                        actual_bid = int(row_b[0]) if row_b else int(cur.lastrowid)
+                        if r.get("id") is not None:
+                            bc_id_map[r["id"]] = actual_bid
+                counts["bon_commande"] = len(bc_rows)
+
+                bc_qty_rows = data.get("bon_commande_qty", [])
+                if bc_qty_rows:
+                    cols = _valid_cols("bon_commande_qty", bc_qty_rows[0], exclude=("id",))
+                    placeholders = ",".join("?" for _ in cols)
+                    sql = f"INSERT OR REPLACE INTO bon_commande_qty ({','.join(cols)}) VALUES ({placeholders})"
+                    val_list = []
+                    for r in bc_qty_rows:
+                        new_bid = bc_id_map.get(r.get("bon_id"))
+                        if new_bid is None:
+                            continue
+                        r_norm = dict(r)
+                        r_norm["bon_id"] = new_bid
+                        val_list.append(tuple(r_norm.get(c) for c in cols))
+                    if val_list:
+                        conn.executemany(sql, val_list)
+                    counts["bon_commande_qty"] = len(val_list)
+                else:
+                    counts["bon_commande_qty"] = 0
+
+                # الجداول المسطحة المعزولة بـ residence_id (بدون إدراج عمود id)
+                for flat_tbl in [
                     "daily_meals_tracking",
-                    "entry_vouchers",
-                    "entry_voucher_items",
-                    "exit_vouchers",
-                    "exit_voucher_items",
-                    "stock_movements",
+                    "daily_waste_records",
                     "residence_articles",
-                    "residence_loans",
-                    "residence_loan_items",
                     "inventory_snapshots",
                     "unlocked_days",
                     "supplier_allocations",
-                    "bon_commande",
-                    "bon_commande_qty"
-                ]
-    
-                for tbl in tbl_order:
-                    rows = data.get(tbl, [])
+                ]:
+                    rows = data.get(flat_tbl, [])
                     if rows:
-                        cols = list(rows[0].keys())
-                        placeholders = ",".join("?" for _ in cols)
-                        sql = f"INSERT OR REPLACE INTO {tbl} ({','.join(cols)}) VALUES ({placeholders})"
-                        val_list = [tuple(r.get(c) for c in cols) for r in rows]
-                        conn.executemany(sql, val_list)
-                        counts[tbl] = len(rows)
+                        sample = {**rows[0], "residence_id": residence_id}
+                        cols = _valid_cols(flat_tbl, sample, exclude=("id",))
+                        if cols:
+                            placeholders = ",".join("?" for _ in cols)
+                            sql = f"INSERT OR REPLACE INTO {flat_tbl} ({','.join(cols)}) VALUES ({placeholders})"
+                            val_list = []
+                            for r in rows:
+                                r_norm = dict(r)
+                                r_norm["residence_id"] = residence_id
+                                val_list.append(tuple(r_norm.get(c) for c in cols))
+                            conn.executemany(sql, val_list)
+                        counts[flat_tbl] = len(rows)
                     else:
-                        counts[tbl] = 0
-    
+                        counts[flat_tbl] = 0
+
+                # 3.5 مصالحة تكامل المخزون والوصولات فوراً لمنع أي خلل من عملاء سابقين
+                try:
+                    from core.stock_service import StockService
+                    StockService.reconcile_residence_stock_in_conn(conn, residence_id)
+                except Exception as e_rec:
+                    logger.warning(f"Post-apply stock reconciliation notice for residence {residence_id}: {e_rec}")
+
                 # 4. تفريغ رتل المزامنة المعلق للإقامة لمنع إعادة رفع حركات قديمة
                 conn.execute("DELETE FROM sync_queue WHERE residence_id = ?", (residence_id,))
                 conn.commit()
@@ -735,6 +933,14 @@ class SyncService:
             cols = [c[0] for c in cur.description] if cur.description else []
             data["inventory_snapshots"] = [dict(zip(cols, r)) for r in cur.fetchall()]
 
+            # daily_waste_records
+            try:
+                cur = src.execute("SELECT * FROM daily_waste_records WHERE residence_id = ?", (residence_id,))
+                cols = [c[0] for c in cur.description] if cur.description else []
+                data["daily_waste_records"] = [dict(zip(cols, r)) for r in cur.fetchall()]
+            except Exception:
+                data["daily_waste_records"] = []
+
             # unlocked_days
             try:
                 cur = src.execute("SELECT * FROM unlocked_days WHERE residence_id = ?", (residence_id,))
@@ -852,6 +1058,13 @@ class SyncService:
                 cols = [c[0] for c in cur.description] if cur.description else []
                 allocations = [dict(zip(cols, r)) for r in cur.fetchall()]
 
+                try:
+                    cur = conn.execute("SELECT * FROM daily_waste_records WHERE residence_id = ?", (residence_id,))
+                    cols = [c[0] for c in cur.description] if cur.description else []
+                    waste_records = [dict(zip(cols, r)) for r in cur.fetchall()]
+                except Exception:
+                    waste_records = []
+
                 cur = conn.execute("SELECT * FROM bon_commande WHERE residence_id = ?", (residence_id,))
                 cols = [c[0] for c in cur.description] if cur.description else []
                 bon_commandes = [dict(zip(cols, r)) for r in cur.fetchall()]
@@ -893,6 +1106,7 @@ class SyncService:
                     "supplier_allocations": allocations,
                     "bon_commande": bon_commandes,
                     "bon_commande_qty": bon_quantities,
+                    "daily_waste_records": waste_records,
                     "articles": articles_catalog,
                     "suppliers": suppliers_catalog,
                     "categories": categories_catalog
@@ -928,7 +1142,7 @@ class SyncService:
             logger.exception("Error in push_full_residence_data")
             return {"success": False, "error": f"تعذر رفع البيانات: {e}"}
 
-    def check_and_enforce_parity(self, base_url: Optional[str] = None) -> Dict[str, Any]:
+    def check_and_enforce_parity(self, base_url: Optional[str] = None, stop_check: Optional[Any] = None) -> Dict[str, Any]:
         """
         التحقق التلقائي الذكي من تطابق بيانات كافة الإقامات بين قاعدة البيانات المحلية وخادم المديرية.
         إذا كان أي حاسوب مديرية تنقصه بيانات لأي إقامة، يتم سحبها فوراً وتحديثها لضمان التطابق التام 100%.
@@ -953,16 +1167,25 @@ class SyncService:
                     local_exit = conn.execute("SELECT COUNT(*) FROM exit_vouchers WHERE residence_id = ?", (rid,)).fetchone()[0]
 
                     local_mv = conn.execute("SELECT COUNT(*) FROM stock_movements WHERE residence_id = ?", (rid,)).fetchone()[0]
+                    local_evi = conn.execute("SELECT COUNT(*) FROM entry_voucher_items WHERE voucher_id IN (SELECT id FROM entry_vouchers WHERE residence_id = ?)", (rid,)).fetchone()[0]
+                    local_exi = conn.execute("SELECT COUNT(*) FROM exit_voucher_items WHERE voucher_id IN (SELECT id FROM exit_vouchers WHERE residence_id = ?)", (rid,)).fetchone()[0]
                     local_pr_sum = conn.execute("SELECT COALESCE(SUM(price_ttc), 0.0) FROM residence_articles WHERE residence_id = ?", (rid,)).fetchone()[0]
                     local_pr_sum = round(float(local_pr_sum), 2)
 
                     srv_pr_sum = s_info.get("prices_sum")
                     prices_differ = (srv_pr_sum is not None and abs(local_pr_sum - float(srv_pr_sum)) > 0.01)
+                    srv_evi = s_info.get("entry_items")
+                    srv_exi = s_info.get("exit_items")
+                    items_differ = (
+                        (srv_evi is not None and local_evi != srv_evi) or
+                        (srv_exi is not None and local_exi != srv_exi)
+                    )
 
                     if (local_meals != s_info.get("meals", 0) or
                         local_entry != s_info.get("entry_vouchers", 0) or
                         local_exit != s_info.get("exit_vouchers", 0) or
                         local_mv != s_info.get("stock_movements", 0) or
+                        items_differ or
                         prices_differ):
                         out_of_sync.append((rid, s_info.get("name", f"الإقامة {rid}"), local_meals, s_info.get("meals", 0)))
 
@@ -970,6 +1193,8 @@ class SyncService:
             if out_of_sync:
                 logger.info(f"Parity check: Found {len(out_of_sync)} residences out of sync: {out_of_sync}. Auto-syncing missing data...")
                 for rid, name, loc_m, srv_m in out_of_sync:
+                    if stop_check and stop_check():
+                        break
                     pull_res = self.pull_full_residence_data(rid, base_url=url)
                     if pull_res.get("success"):
                         synced_count += 1
@@ -981,10 +1206,12 @@ class SyncService:
                 if curr_last > server_max or curr_last == 0:
                     self.db.set_setting("last_pulled_sync_event_id", str(server_max))
 
+            srv_app_ver = sum_data.get("latest_app_version")
             return {
                 "success": True,
                 "out_of_sync_count": len(out_of_sync),
-                "synced_count": synced_count
+                "synced_count": synced_count,
+                "latest_app_version": srv_app_ver
             }
         except Exception as e:
             logger.warning(f"Notice parity check: {e}")
@@ -1109,6 +1336,7 @@ class SyncWorker(QThread):
     sync_error = pyqtSignal(str)
     # إشارة خاصة: تُطلق في المديرية عند وصول بيانات جديدة من إقامة
     new_residence_data_received = pyqtSignal(int)  # residence_id
+    server_app_version_seen = pyqtSignal(str)      # أحدث إصدار للبرنامج متوفر على الخادم
 
     def __init__(self, residence_id: Optional[int] = None, is_directorate: bool = False, parent=None):
         super().__init__(parent)
@@ -1133,7 +1361,7 @@ class SyncWorker(QThread):
 
     def stop(self):
         self.is_running = False
-        self.wait(2000)
+        self.wait(10000)
 
     def run(self):
         while self.is_running:
@@ -1142,6 +1370,8 @@ class SyncWorker(QThread):
                 raw_online = self.sync_svc.is_server_reachable()
                 if raw_online:
                     self._consecutive_failures = 0
+                    if getattr(self.sync_svc, "last_server_app_version", None):
+                        self.server_app_version_seen.emit(self.sync_svc.last_server_app_version)
                     if self.last_online_state is not True:
                         self.last_online_state = True
                         self.connectivity_changed.emit(True)
@@ -1171,7 +1401,9 @@ class SyncWorker(QThread):
                         if not getattr(self, "_dir_startup_parity_done", False) or self._dir_cycle_count % 5 == 0 or getattr(self, "_force_full_sync", False):
                             self._dir_startup_parity_done = True
                             self._force_full_sync = False
-                            parity_res = self.sync_svc.check_and_enforce_parity()
+                            parity_res = self.sync_svc.check_and_enforce_parity(stop_check=lambda: not self.is_running)
+                            if parity_res.get("latest_app_version"):
+                                self.server_app_version_seen.emit(str(parity_res["latest_app_version"]))
                             if parity_res.get("synced_count", 0) > 0:
                                 pulled += parity_res.get("synced_count", 0)
                                 self.new_residence_data_received.emit(pulled)
@@ -1210,6 +1442,22 @@ class SyncWorker(QThread):
                                             self.sync_finished.emit(retrieved_meals, 0)
                             except Exception as e_rst:
                                 logger.warning(f"Notice residence auto-restore check: {e_rst}")
+
+                        # رفع الحزمة النظيفة لمرة واحدة بعد الترقية إلى v3.8.4 إذا كانت بيانات الإقامة المحلية غير فارغة
+                        if res_id and not getattr(self, "_v384_push_checked", False):
+                            self._v384_push_checked = True
+                            try:
+                                if self.sync_svc.db.get_setting("v384_clean_push_done", "0") != "1":
+                                    with self.sync_svc.db.get_connection() as conn:
+                                        local_m = conn.execute("SELECT COUNT(*) FROM daily_meals_tracking WHERE residence_id = ?", (int(res_id),)).fetchone()[0]
+                                    if local_m > 0:
+                                        res_push = self.sync_svc.push_full_residence_data(int(res_id))
+                                        if res_push.get("success"):
+                                            self.sync_svc.db.set_setting("v384_clean_push_done", "1")
+                                    else:
+                                        self.sync_svc.db.set_setting("v384_clean_push_done", "1")
+                            except Exception as e_v384:
+                                logger.warning(f"SyncWorker: v384 clean push notice: {e_v384}")
 
                         # إرسال الحركات المحفوظة محلياً في الرتل
                         pending_cnt = self.sync_svc.get_pending_count(res_id)

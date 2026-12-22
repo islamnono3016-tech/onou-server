@@ -178,6 +178,9 @@ class DatabaseManager:
             self._migrate_residence_4_data(conn)
             self._fix_future_scrambled_records(conn)
             self._migrate_residence_article_prices(conn)
+            self._migrate_waste_records(conn)
+            self._fix_initial_stock_doubling(conn)
+            self._migrate_reconcile_stock_v384(conn)
 
             # التحقق من رقم إصدار بنية قاعدة البيانات لتفادي تكرار العمليات الثقيلة
             ver_cur = conn.execute("SELECT value FROM settings WHERE key='schema_version'")
@@ -801,6 +804,122 @@ class DatabaseManager:
         except Exception as e:
             logger.error(f"Error in _migrate_residence_article_prices: {e}")
 
+
+
+    @staticmethod
+    def _migrate_waste_records(conn: sqlite3.Connection):
+        """إنشاء جدول الإتلاف والمخزون التالف وترقية بنود الإخراج لإضافة الملاحظات"""
+        try:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS daily_waste_records (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    residence_id INTEGER NOT NULL REFERENCES residences(id) DEFAULT 1,
+                    date TEXT NOT NULL,
+                    article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+                    quantity REAL NOT NULL DEFAULT 0.0,
+                    unit_price_ttc REAL NOT NULL DEFAULT 0.0,
+                    total_value REAL NOT NULL DEFAULT 0.0,
+                    reason TEXT DEFAULT 'تالف',
+                    notes TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(residence_id, date, article_id)
+                );
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_waste_res_date ON daily_waste_records(residence_id, date);")
+            cur = conn.execute("PRAGMA table_info(exit_voucher_items)")
+            cols = {r[1] for r in cur.fetchall()}
+            if "notes" not in cols:
+                conn.execute("ALTER TABLE exit_voucher_items ADD COLUMN notes TEXT")
+            conn.commit()
+            logger.info("Successfully verified daily_waste_records schema and indexes.")
+        except Exception as e:
+            logger.error(f"Error in _migrate_waste_records: {e}")
+
+    def _migrate_reconcile_stock_v384(self, conn: sqlite3.Connection):
+        """ترقية ومصالحة تلقائية لمرة واحدة (v3.8.4) لإصلاح أي خلل بين الوصولات وحركات المخزون مع أخذ نسخة احتياطية آمنة قبل التعديل"""
+        try:
+            flag_row = conn.execute(
+                "SELECT value FROM settings WHERE key = 'stock_reconciliation_v384_done'"
+            ).fetchone()
+            if flag_row and flag_row["value"] == "1":
+                return
+
+            has_data = conn.execute("""
+                SELECT (
+                    (SELECT COUNT(*) FROM stock_movements) +
+                    (SELECT COUNT(*) FROM entry_vouchers) +
+                    (SELECT COUNT(*) FROM exit_vouchers)
+                )
+            """).fetchone()[0]
+
+            if has_data and has_data > 0 and os.path.exists(self.db_path) and ":memory:" not in self.db_path:
+                try:
+                    import datetime as _dt
+                    db_parent = os.path.dirname(os.path.abspath(self.db_path))
+                    if os.path.basename(db_parent).lower() == "data":
+                        bkp_dir = os.path.join(os.path.dirname(db_parent), "backups")
+                    else:
+                        bkp_dir = os.path.join(db_parent, "backups")
+                    os.makedirs(bkp_dir, exist_ok=True)
+                    stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+                    bkp_path = os.path.join(bkp_dir, f"pre_v384_repair_{stamp}.db")
+                    dst = sqlite3.connect(bkp_path)
+                    conn.backup(dst)
+                    dst.close()
+                    logger.info(f"Created pre-v3.8.4 safety backup: {bkp_path}")
+                except Exception as ex_bkp:
+                    logger.warning(f"Notice creating pre-v3.8.4 backup: {ex_bkp}")
+
+            from core.stock_service import StockService
+            StockService.reconcile_conn_all_residences(conn)
+
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value, description) VALUES ('stock_reconciliation_v384_done', '1', 'اكتمال مصالحة تكامل المخزون والوصولات لإصدار 3.8.4')"
+            )
+            conn.commit()
+            logger.info("Successfully executed v3.8.4 stock reconciliation migration across all residences.")
+        except Exception as e:
+            logger.error(f"Error in _migrate_reconcile_stock_v384: {e}")
+
+    @staticmethod
+    def _fix_initial_stock_doubling(conn: sqlite3.Connection):
+        """تصحيح وتطهير حركات INITIAL من جدول stock_movements وإعادة موازنة الأرصدة الحالية بدقة تامة لكافة الإقامات"""
+        try:
+            # 1. التحقق من وجود أي حركات INITIAL وحذفها نهائياً
+            cur = conn.execute("SELECT COUNT(*) FROM stock_movements WHERE movement_type = 'INITIAL'")
+            cnt = cur.fetchone()[0]
+            if cnt > 0:
+                conn.execute("DELETE FROM stock_movements WHERE movement_type = 'INITIAL'")
+                logger.info(f"تم حذف {cnt} حركة INITIAL مكررة من stock_movements.")
+
+            # 2. إعادة حساب ومزامنة الأرصدة الحالية في residence_articles بدقة متناهية لكافة الإقامات
+            res_rows = conn.execute("SELECT id FROM residences").fetchall()
+            for r_row in res_rows:
+                r_id = r_row["id"]
+                conn.execute("""
+                    UPDATE residence_articles
+                    SET current_stock = initial_stock + COALESCE((
+                        SELECT SUM(qty_in) - SUM(qty_out)
+                        FROM stock_movements
+                        WHERE residence_id = ? AND article_id = residence_articles.article_id AND movement_type != 'INITIAL'
+                    ), 0.0)
+                    WHERE residence_id = ?
+                """, (r_id, r_id))
+
+            # تحديث جدول articles للإقامة 1 (الرئيسية)
+            conn.execute("""
+                UPDATE articles
+                SET current_stock = initial_stock + COALESCE((
+                    SELECT SUM(qty_in) - SUM(qty_out)
+                    FROM stock_movements
+                    WHERE residence_id = 1 AND article_id = articles.id AND movement_type != 'INITIAL'
+                ), 0.0)
+            """)
+
+            conn.commit()
+            logger.info("تم تصحيح وتأكيد دقة أرصدة المخزون لكافة الإقامات بنجاح.")
+        except Exception as e:
+            logger.error(f"Error in _fix_initial_stock_doubling: {e}")
 
     def get_setting(self, key: str, default: str = "") -> str:
 

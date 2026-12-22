@@ -534,6 +534,13 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self.update_clock)
         self.timer.start(1000)
 
+        # نظام التحديث التلقائي والإلزامي الفوري في الخلفية (كل دقيقتين + فور بدء التشغيل)
+        self._auto_update_worker = None
+        self.auto_update_timer = QTimer(self)
+        self.auto_update_timer.timeout.connect(self.check_mandatory_background_update)
+        self.auto_update_timer.start(120000)
+        QTimer.singleShot(3500, self.check_mandatory_background_update)
+
         self.init_sync_worker()
 
     def update_theme_button_ui(self):
@@ -1372,6 +1379,8 @@ class MainWindow(QMainWindow):
         self.sync_worker.sync_finished.connect(self.on_sync_finished)
         # إشارة خاصة للمديرية: تحديث الواجهة فور وصول بيانات جديدة من إقامة
         self.sync_worker.new_residence_data_received.connect(self.on_new_residence_data)
+        if hasattr(self.sync_worker, "server_app_version_seen"):
+            self.sync_worker.server_app_version_seen.connect(self.on_server_version_seen)
         self.sync_worker.start()
         self.update_sync_ui(is_online=False)
 
@@ -1517,6 +1526,118 @@ class MainWindow(QMainWindow):
         self._restore_nav_button(daily_idx)
 
         self.refresh_current_page_data()
+
+    def on_server_version_seen(self, server_ver: str):
+        """تشغيل التحديث التلقائي فوراً دون انتظار المؤقت الدوري إذا أبلغ الخادم بوجود إصدار أحدث"""
+        try:
+            from core.update_service import UpdateService
+            from ui.update_dialog import AutoUpdateWorker
+            cur_ver = UpdateService.get_current_version()
+            if AutoUpdateWorker._ver_tuple(server_ver) > AutoUpdateWorker._ver_tuple(cur_ver):
+                self.check_mandatory_background_update()
+        except Exception:
+            pass
+
+    def check_mandatory_background_update(self):
+        """فحص وتنزيل وتثبيت التحديثات الإلزامية تلقائياً في الخلفية بدون تدخل المستخدم"""
+        try:
+            from ui.update_dialog import AutoUpdateWorker
+            if getattr(self, "_auto_update_worker", None) and self._auto_update_worker.isRunning():
+                return
+            self._auto_update_worker = AutoUpdateWorker(self)
+            self._auto_update_worker.update_started.connect(self._on_bg_update_started)
+            self._auto_update_worker.progress.connect(self._on_bg_update_progress)
+            self._auto_update_worker.finished.connect(self._on_bg_update_finished)
+            self._auto_update_worker.start()
+        except Exception:
+            pass
+
+    def _on_bg_update_started(self, ver: str):
+        try:
+            self.btn_updates.setText(f"⬇️ جاري تحديث v{ver}...")
+            self.status.showMessage(f"🚀 تم رصد تحديث إلزامي جديد (v{ver}) — جاري التنزيل والتثبيت التلقائي...", 10000)
+        except Exception:
+            pass
+
+    def _on_bg_update_progress(self, pct: int, ver: str):
+        try:
+            self.btn_updates.setText(f"⬇️ {pct}% (v{ver})")
+            self.status.showMessage(f"⬇️ جاري تنزيل التحديث الإلزامي للإصدار v{ver}: {pct}%", 4000)
+        except Exception:
+            pass
+
+    def _on_bg_update_finished(self, ok: bool, ver: str, msg: str):
+        if not ok:
+            try:
+                self.btn_updates.setText("🚀 التحديثات")
+            except Exception:
+                pass
+            return
+
+        # إذا كانت هناك تعديلات غير محفوظة في الصفحة النشطة، نعرض خيار حفظها قبل إعادة التشغيل الفوري
+        try:
+            curr_widget = self.stack.currentWidget()
+            if curr_widget and hasattr(curr_widget, "has_unsaved_changes") and curr_widget.has_unsaved_changes():
+                reply = QMessageBox.question(
+                    self,
+                    "تحديث إلزامي جاهز للتطبيق 🔄",
+                    f"تم تنزيل وتثبيت الإصدار الجديد (v{ver}) تلقائياً.\n"
+                    f"توجد تعديلات غير محفوظة في الشاشة الحالية.\n\n"
+                    f"هل تريد حفظ التعديلات قبل إعادة تشغيل النظام مباشرة؟",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+                )
+                if reply == QMessageBox.StandardButton.Yes and hasattr(curr_widget, "save_changes"):
+                    try:
+                        curr_widget.save_changes()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+        self._perform_mandatory_update_restart(ver)
+
+    def _perform_mandatory_update_restart(self, ver: str):
+        """إيقاف كافة المهام الخلفية وفتح الطريق لإعادة التشغيل الآمن على النسخة الجديدة فوراً"""
+        try:
+            self.btn_updates.setText(f"✅ إعادة تشغيل v{ver}...")
+            self.status.showMessage(f"✅ تم تثبيت التحديث v{ver} بنجاح — إعادة التشغيل الفوري الآن...", 8000)
+        except Exception:
+            pass
+
+        try:
+            if hasattr(self, "auto_update_timer") and self.auto_update_timer:
+                self.auto_update_timer.stop()
+            if hasattr(self, "auto_backup_timer") and self.auto_backup_timer:
+                self.auto_backup_timer.stop()
+            if hasattr(self, "timer") and self.timer:
+                self.timer.stop()
+        except Exception:
+            pass
+
+        try:
+            if getattr(self, "_auto_update_worker", None) and self._auto_update_worker.isRunning():
+                self._auto_update_worker.wait(5000)
+        except Exception:
+            pass
+        try:
+            if getattr(self, "sync_worker", None):
+                self.sync_worker.stop()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "network_server", None):
+                self.network_server.stop()
+        except Exception:
+            pass
+        try:
+            keep = getattr(self.db, "_keep_alive", None)
+            if keep:
+                keep.close()
+        except Exception:
+            pass
+
+        from core.update_service import UpdateService
+        QTimer.singleShot(800, UpdateService.restart_application)
 
     def update_sync_ui(self, is_online: bool):
         is_admin = self.is_directorate_session()

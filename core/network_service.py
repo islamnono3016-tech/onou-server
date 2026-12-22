@@ -192,6 +192,20 @@ class NetworkServer:
         MAX_REQ_PER_MIN = 600
         MAX_PAYLOAD_SIZE = 15 * 1024 * 1024  # 15 MB max request size
 
+        def _get_server_app_version() -> str:
+            try:
+                if getattr(sys, "frozen", False):
+                    b_dir = os.path.dirname(os.path.abspath(sys.executable))
+                else:
+                    b_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+                vf_path = os.path.join(b_dir, "version.json")
+                if os.path.exists(vf_path):
+                    with open(vf_path, "r", encoding="utf-8") as vf:
+                        return str(json.load(vf).get("version", "")).strip()
+            except Exception:
+                pass
+            return ""
+
         class RequestHandler(BaseHTTPRequestHandler):
             server_version = "ONOU-SecureServer/3.0"
             sys_version = ""
@@ -267,6 +281,7 @@ class NetworkServer:
                         "system": "منظومة تسيير مخزون الإطعام الجامعي - مديرية الخدمات الجامعية",
                         "architecture": "Client-Server Multi-Campus Architecture",
                         "version": "3.0",
+                        "latest_app_version": _get_server_app_version(),
                         "residences_active": res_count,
                         "users_count": u_count,
                         "sync_events_count": ev_count,
@@ -528,6 +543,8 @@ class NetworkServer:
                                 en_cnt = conn.execute("SELECT COUNT(*) FROM entry_vouchers WHERE residence_id = ?", (rid,)).fetchone()[0]
                                 ex_cnt = conn.execute("SELECT COUNT(*) FROM exit_vouchers WHERE residence_id = ?", (rid,)).fetchone()[0]
                                 mv_cnt = conn.execute("SELECT COUNT(*) FROM stock_movements WHERE residence_id = ?", (rid,)).fetchone()[0]
+                                en_it_cnt = conn.execute("SELECT COUNT(*) FROM entry_voucher_items WHERE voucher_id IN (SELECT id FROM entry_vouchers WHERE residence_id = ?)", (rid,)).fetchone()[0]
+                                ex_it_cnt = conn.execute("SELECT COUNT(*) FROM exit_voucher_items WHERE voucher_id IN (SELECT id FROM exit_vouchers WHERE residence_id = ?)", (rid,)).fetchone()[0]
                                 last_m = conn.execute("SELECT MAX(date) FROM daily_meals_tracking WHERE residence_id = ?", (rid,)).fetchone()[0]
                                 pr_cnt = conn.execute("SELECT COUNT(*) FROM residence_articles WHERE residence_id = ?", (rid,)).fetchone()[0]
                                 pr_sum = conn.execute("SELECT COALESCE(SUM(price_ttc), 0.0) FROM residence_articles WHERE residence_id = ?", (rid,)).fetchone()[0]
@@ -538,6 +555,8 @@ class NetworkServer:
                                     "entry_vouchers": en_cnt,
                                     "exit_vouchers": ex_cnt,
                                     "stock_movements": mv_cnt,
+                                    "entry_items": en_it_cnt,
+                                    "exit_items": ex_it_cnt,
                                     "last_meal_date": last_m,
                                     "prices_count": pr_cnt,
                                     "prices_sum": round(float(pr_sum), 2)
@@ -545,6 +564,7 @@ class NetworkServer:
                             self._send_json(200, {
                                 "success": True,
                                 "server_max_sync_event_id": cur_max,
+                                "latest_app_version": _get_server_app_version(),
                                 "residences": res_summary
                             })
                     except Exception as e_sum:
@@ -675,6 +695,14 @@ class NetworkServer:
                                     cols = [c[0] for c in cur.description] if cur.description else []
                                     inventories = [dict(zip(cols, r)) for r in cur.fetchall()]
 
+                                    # 7.5 سجلات الإتلاف اليومي
+                                    try:
+                                        cur = conn.execute("SELECT * FROM daily_waste_records WHERE residence_id = ?", (r_id,))
+                                        cols = [c[0] for c in cur.description] if cur.description else []
+                                        waste_records = [dict(zip(cols, r)) for r in cur.fetchall()]
+                                    except Exception:
+                                        waste_records = []
+
                                     # 8. أيام مفتوحة
                                     cur = conn.execute("SELECT * FROM unlocked_days WHERE residence_id = ?", (r_id,))
                                     cols = [c[0] for c in cur.description] if cur.description else []
@@ -747,6 +775,7 @@ class NetworkServer:
                                             "supplier_allocations": allocations,
                                             "bon_commande": bon_commandes,
                                             "bon_commande_qty": bon_quantities,
+                                            "daily_waste_records": waste_records,
                                             "articles": articles_catalog,
                                             "suppliers": suppliers_catalog,
                                             "categories": categories_catalog
@@ -922,7 +951,8 @@ class NetworkServer:
                         self._send_json(200, {
                             "success": True,
                             "synced_count": len(synced_ids),
-                            "synced_ids": synced_ids
+                            "synced_ids": synced_ids,
+                            "latest_app_version": _get_server_app_version()
                         })
 
 
