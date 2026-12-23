@@ -36,12 +36,12 @@ def normalize_bidi_parentheses(html: str) -> str:
     return html
 
 
-def print_html_report(parent, html_content: str, is_landscape: bool = True, job_title: str = "مطبوعة رسمية", direct_print: bool = False):
+def print_html_report(parent, html_content: str, is_landscape: bool = True, job_title: str = "مطبوعة رسمية", direct_print: bool = False, margins_mm: float = 3.5):
     """
     طباعة احترافية عالية الدقة للمستندات والتقارير:
     - مقاس A4 قياسي
     - اتجاه أفقي (Landscape) للجداول الإحصائية والعريضة، أو عمودي (Portrait) للوصولات
-    - هوامش متناسقة (3.5 مم)
+    - هوامش متناسقة قابلة للضبط (افتراضياً 3.5 مم)
     - ضبط أبعاد QTextDocument هندسياً بالنقاط لمنع أي انكماش أو صغر في الخطوط
     - تصحيح تلقائي لانعكاس الأقواس
     - إتاحة نافذة معاينة الطباعة (Print Preview)
@@ -57,8 +57,8 @@ def print_html_report(parent, html_content: str, is_landscape: bool = True, job_
         printer.setOrientation(
             QPrinter.Landscape if is_landscape else QPrinter.Portrait
         )
-        # ضبط الهوامش هندسياً (3.5 مم) لتعظيم مساحة الطباعة واستيعاب الجداول الكاملة في صفحة واحدة
-        printer.setPageMargins(3.5, 3.5, 3.5, 3.5, QPrinter.Millimeter)
+        m_val = float(margins_mm if margins_mm is not None else 3.5)
+        printer.setPageMargins(m_val, m_val, m_val, m_val, QPrinter.Millimeter)
 
         def do_render(p):
             doc = QTextDocument()
